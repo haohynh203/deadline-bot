@@ -2,6 +2,7 @@ import type { Env } from "./env";
 import { handleCommand, handleText, handleVoice, handleEditReply, handleDraftReply } from "./commands";
 import { handleCallback } from "./callbacks";
 import { runCron } from "./cron";
+import { setWebhook } from "./telegram";
 
 export type { Env };
 
@@ -25,8 +26,11 @@ export async function handleUpdate(env: Env, update: any, now: number) {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
     if (request.method !== "POST") return new Response("ok");
     if (request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) return new Response("forbidden", { status: 403 });
+    // POST /setup with the secret header: register this Worker's own address as the webhook (e.g. after the workers.dev subdomain changes).
+    if (url.pathname === "/setup") return new Response(await setWebhook(env, `${url.origin}/webhook`) ? `webhook set: ${url.origin}/webhook` : "setWebhook failed", { status: 200 });
     try {
       await handleUpdate(env, await request.json(), Date.now());
     } catch (e) {

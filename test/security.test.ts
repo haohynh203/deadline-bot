@@ -65,3 +65,15 @@ it("an already-stored huge title still produces sendable warning and button repl
   expect(texts.length).toBeGreaterThanOrEqual(4);
   for (const x of texts) expect(x.length).toBeLessThan(4096);
 });
+
+it("POST /setup registers this worker's own address as the webhook, only with the secret", async () => {
+  const { makeEnv, mockFetch } = await import("./helpers");
+  const tg = mockFetch().tg;
+  const env = makeEnv();
+  const call = (secret: string) => worker.fetch(new Request("https://deadline-bot.example.workers.dev/setup", { method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": secret } }), env);
+  expect((await call("wrong")).status).toBe(403);
+  expect(tg).toHaveLength(0);
+  const r = await call("S");
+  expect(await r.text()).toContain("https://deadline-bot.example.workers.dev/webhook");
+  expect(tg[0]).toMatchObject({ method: "setWebhook", body: { url: "https://deadline-bot.example.workers.dev/webhook", secret_token: "S" } });
+});

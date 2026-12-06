@@ -57,3 +57,7 @@ export async function downloadFile(env: Env, fileId: string, maxBytes: number): 
 /** Deletes up to 100 messages by id in one call; ids that no longer exist (or are older than 48h) are skipped by Telegram. */
 export const deleteMessages = (env: Env, ids: number[]) =>
   call(env, "deleteMessages", { chat_id: env.OWNER_CHAT_ID, message_ids: ids });
+
+/** Points Telegram's webhook at `url`, signed with the shared secret. */
+export const setWebhook = (env: Env, url: string) =>
+  call(env, "setWebhook", { url, secret_token: env.WEBHOOK_SECRET, allowed_updates: ["message", "callback_query"] });
