@@ -1,0 +1,13 @@
+node_modules
+.wrangler
+.dev.vars
+.superpowers
+
+# cấu hình riêng (chat id, database id): dùng wrangler.toml.example làm mẫu
+wrangler.toml
+.env
+.env.*
+*.sql.bak
+backups/
+.DS_Store
+*.log

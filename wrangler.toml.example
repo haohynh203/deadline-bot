@@ -1,0 +1,16 @@
+name = "deadline-bot"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+[vars]
+OWNER_CHAT_ID = "REPLACE_ME"   # id chat của bạn (riêng hoặc nhóm)
+BOT_USERNAME = "REPLACE_ME"   # username của bot, không có @
+# OWNER_USER_ID = "123456789"   # user ID Telegram của bạn: chỉ bạn được dùng bot trong nhóm (lấy qua @userinfobot)
+
+[[d1_databases]]
+binding = "DB"
+database_name = "deadline-bot"
+database_id = "REPLACE_ME"
+
+[triggers]
+crons = ["* * * * *"]

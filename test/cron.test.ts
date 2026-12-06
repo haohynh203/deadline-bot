@@ -1,0 +1,132 @@
+import { it, expect, beforeEach, afterEach, vi } from "vitest";
+import { runCron } from "../src/cron";
+import { addDeadline } from "../src/db";
+import { makeEnv, mockFetch } from "./helpers";
+import type { Env } from "../src/env";
+
+let env: Env, tg: { method: string; body: any }[];
+const H = 3600_000;
+const T0 = Date.UTC(2026, 10, 25, 3, 0); // 10:00 VN
+beforeEach(() => { env = makeEnv(); tg = mockFetch().tg; });
+afterEach(() => vi.unstubAllGlobals());
+
+it("warns once at 80%", async () => {
+  await addDeadline(env.DB, "A", T0, T0 + 10 * H);
+  await runCron(env, T0 + 7.9 * H);
+  expect(tg).toHaveLength(0);
+  await runCron(env, T0 + 8 * H);
+  expect(tg).toHaveLength(1);
+  expect(tg[0].body.text).toContain("Sắp hết hạn");
+  await runCron(env, T0 + 9 * H);
+  expect(tg).toHaveLength(1);
+});
+
+it("already past due on creation → warned next run", async () => {
+  await addDeadline(env.DB, "A", T0, T0 - H);
+  await runCron(env, T0 + 60_000);
+  expect(tg.filter((c) => c.body.text.includes("Sắp hết hạn"))).toHaveLength(1);
+});
+
+it("done items not warned", async () => {
+  const id = await addDeadline(env.DB, "A", T0, T0 + H);
+  await env.DB.prepare("UPDATE deadlines SET done=1 WHERE id=?").bind(id).run();
+  await runCron(env, T0 + 2 * H);
+  expect(tg).toHaveLength(0);
+});
+
+it("summary at 07:00 VN with overdue marked", async () => {
+  const seven = Date.UTC(2026, 10, 26, 0, 0);
+  await addDeadline(env.DB, "Old", seven - 100 * H, seven - H); // overdue, will also warn
+  await addDeadline(env.DB, "New", seven, seven + 5 * H);
+  await addDeadline(env.DB, "Later", seven, seven + 100 * H);
+  await runCron(env, seven);
+  const summaries = tg.filter((c) => c.body.text.startsWith("<b>Chào buổi sáng"));
+  expect(summaries).toHaveLength(1);
+  const text = summaries[0].body.text;
+  expect(text).toContain("Old");
+  expect(text).toContain("QUÁ HẠN");
+  expect(text).toContain("New");
+  expect(text).not.toContain("Later"); // not urgent: only counted
+  expect(text).toContain("1 việc khác");
+  expect(text).toContain("trống cả ngày"); // today's schedule is in the same message
+  expect(tg.filter((c) => c.method === "sendMessage" && c.body.text.startsWith("📅"))).toHaveLength(0);
+});
+
+it("empty summary", async () => {
+  await runCron(env, Date.UTC(2026, 10, 26, 0, 0, 30));
+  expect(tg[0].body.text).toContain("Không có việc nào 🎉");
+});
+
+it("retries warning if Telegram send fails", async () => {
+  await addDeadline(env.DB, "A", T0, T0 + 10 * H);
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("down", { status: 502 })));
+  await runCron(env, T0 + 8 * H);
+  tg = mockFetch().tg;
+  await runCron(env, T0 + 8 * H + 60_000);
+  expect(tg).toHaveLength(1);
+  expect(tg[0].body.text).toContain("Sắp hết hạn");
+});
+
+it("purges drafts older than 24h", async () => {
+  const { addPending } = await import("../src/db");
+  await addPending(env.DB, [], T0 - 25 * H);
+  await addPending(env.DB, [], T0 - 1 * H);
+  await runCron(env, T0);
+  const c = ((await env.DB.prepare("SELECT COUNT(*) c FROM pending").first()) as any).c;
+  expect(c).toBe(1);
+});
+
+const vn = (h: number, m = 0) => Date.UTC(2026, 10, 26, h - 7, m);
+const texts = () => tg.map((c) => c.body.text as string);
+
+it("missed summary is caught up once", async () => {
+  await runCron(env, vn(7, 1));
+  expect(texts().filter((x) => x.startsWith("<b>Chào buổi sáng"))).toHaveLength(1);
+  tg.length = 0;
+  await runCron(env, vn(7, 2));
+  expect(tg).toHaveLength(0);
+});
+
+it("no catch-up from noon", async () => {
+  await runCron(env, vn(12));
+  expect(tg).toHaveLength(0);
+});
+
+it("a failed summary is resent next minute, once", async () => {
+  const sent: string[] = [];
+  let fail = true;
+  vi.stubGlobal("fetch", vi.fn(async (_u: string, init: RequestInit) => {
+    if (fail) return new Response("down", { status: 502 });
+    sent.push(JSON.parse(String(init.body)).text.slice(0, 2));
+    return Response.json({ ok: true });
+  }));
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await runCron(env, vn(7));
+  fail = false;
+  await runCron(env, vn(7, 1));
+  await runCron(env, vn(7, 2));
+  expect(sent).toEqual(["<b"]);
+});
+
+it("a network exception does not crash cron or lose reminders", async () => {
+  const { addEvent } = await import("../src/db");
+  await addDeadline(env.DB, "A", T0, T0 + 10 * H);
+  await addEvent(env.DB, { title: "Ev", note: null, start_at: T0 + 8 * H + 20 * 60_000, end_at: null, all_day: 0, rrule: null, until_at: null, remind_min: 30 }, T0);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("net"); }));
+  await expect(runCron(env, T0 + 8 * H)).resolves.toBeUndefined();
+  tg = mockFetch().tg;
+  await runCron(env, T0 + 8 * H + 60_000);
+  expect(texts().some((x) => x.includes("Sắp hết hạn"))).toBe(true);
+  expect(texts().some((x) => x.includes("🔔"))).toBe(true);
+  vi.restoreAllMocks();
+});
+
+it("unchanged edit counts as success without logging", async () => {
+  const { editMessage } = await import("../src/telegram");
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.stubGlobal("fetch", vi.fn(async () => new Response('{"description":"Bad Request: message is not modified"}', { status: 400 })));
+  expect(await editMessage(env, 1, "x")).toBe(true);
+  expect(log).not.toHaveBeenCalled();
+  vi.restoreAllMocks();
+});
