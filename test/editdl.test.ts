@@ -57,3 +57,15 @@ it("/editdl re-bases the warning only when due changes", async () => {
   await send(`/editdl ${id} dời`);
   expect(await db.getById(env.DB, id)).toMatchObject({ created_at: NOW, warned: 0 });
 });
+
+it("/editdl can clear a due date, and renaming an undated task keeps created_at", async () => {
+  const dated = await db.addDeadline(env.DB, "A", NOW - 1000, t(27, 11, 17));
+  reply = gem({ title: "A", due: null });
+  await send(`/editdl ${dated} bỏ hạn`);
+  expect(await db.getById(env.DB, dated)).toMatchObject({ due_at: null, created_at: NOW });
+
+  const undated = await db.addDeadline(env.DB, "B", NOW - 5000, null);
+  reply = gem({ title: "B mới", due: null });
+  await send(`/editdl ${undated} đổi tên B mới`);
+  expect(await db.getById(env.DB, undated)).toMatchObject({ title: "B mới", due_at: null, created_at: NOW - 5000 });
+});

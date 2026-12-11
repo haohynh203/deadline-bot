@@ -1,7 +1,7 @@
 import type { Env } from "./env";
 import { vnNowString, formatVN, VN_OFFSET, DAY } from "./time";
 import type { NewEvent } from "./db";
-import { dayStart } from "./events";
+import { dayStart, type EventRow } from "./events";
 import { REPEAT_RE } from "./repeat";
 
 /** A task extracted from text. `due` is null when the text gives no deadline. */
@@ -37,7 +37,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** One model, up to 3 attempts on overload. A network error or timeout is not retried, so the webhook cannot hang. */
 async function callModel(env: Env, model: string, body: string, timeoutMs = TIMEOUT_MS): Promise<{ text: string | null } | "busy" | "error"> {
   const delay = env.RETRY_DELAY_MS ?? 1500;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt) await sleep(delay * attempt);
     try {
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
@@ -123,17 +123,15 @@ export type EventDraft = NewEvent & { remind_capped?: boolean };
 
 const eventPrompt = (now: number) => `Bạn trích xuất sự kiện lịch từ tin nhắn tiếng Việt.
 Bây giờ là ${vnNowString(now)} (giờ Việt Nam, UTC+07:00).
-Trả về JSON: {"events":[{"title":string,"start":"YYYY-MM-DDTHH:MM:00+07:00","end":string|null,"all_day":boolean,"repeat":null|"daily"|"weekly:1,3","until":string|null,"note":string|null,"remind_min":number|null}],"ask":string|null}
+Trả về JSON: {"events":[{"title":string,"start":"YYYY-MM-DDTHH:MM:00+07:00","end":string|null,"all_day":boolean,"repeat":null|"daily"|"weekly:1,3"|"monthly","until":string|null,"note":string|null,"remind_min":number|null}],"ask":string|null}
 - title ngắn gọn; note là địa điểm/ghi chú nếu có, không thì null.
 - Có giờ bắt đầu: all_day=false; end chỉ điền khi người dùng nói giờ kết thúc, không thì null.
 - Chỉ có ngày, không có giờ: all_day=true, start là 00:00 ngày đó; nếu kéo dài nhiều ngày thì end là 00:00 của ngày cuối (tính cả ngày đó), một ngày thì end null.
-- repeat: "daily" cho mỗi ngày; "weekly:" + các thứ (1=Thứ Hai ... 7=Chủ nhật) cho hàng tuần; không lặp thì null. until là ngày kết thúc lặp nếu có.
+- repeat: "daily" cho mỗi ngày; "weekly:" + các thứ (1=Thứ Hai ... 7=Chủ nhật) cho hàng tuần; "monthly" cho hàng tháng; không lặp thì null. until là ngày kết thúc lặp nếu có.
 - remind_min: số phút nhắc trước nếu người dùng nói ("nhắc trước 1 tiếng" = 60), không thì null.
 - Nếu không xác định được ngày, để events rỗng và đặt "ask" là một câu hỏi lại ngắn bằng tiếng Việt.${SAFETY}`;
 
-const RRULE = /^(daily|weekly:[1-7](,[1-7])*)$/;
-
-function toDraft(e: any): EventDraft | null {
+function toDraft(e: any, defaultRemind = 30): EventDraft | null {
   const title = cleanTitle(e?.title);
   let start = Date.parse(e?.start);
   if (!title || !Number.isFinite(start)) return null;
@@ -145,10 +143,10 @@ function toDraft(e: any): EventDraft | null {
     end = Math.max(last, start) + DAY;
   }
   else if (end !== null && (!Number.isFinite(end) || end <= start)) end = null;
-  const rrule = typeof e?.repeat === "string" && RRULE.test(e.repeat) ? e.repeat : null;
+  const rrule = typeof e?.repeat === "string" && REPEAT_RE.test(e.repeat) ? e.repeat : null;
   const until = rrule && e?.until ? Date.parse(e.until) : NaN;
   const note = cleanTitle(e?.note) || null;
-  const remind = Number.isFinite(e?.remind_min) ? Math.round(e.remind_min) : 30;
+  const remind = typeof e?.remind_min === "number" && Number.isFinite(e.remind_min) ? Math.round(e.remind_min) : defaultRemind;
   return { title, note, start_at: start, end_at: end, all_day: allDay ? 1 : 0, rrule,
     until_at: Number.isFinite(until) ? dayStart(until) + DAY - 1 : null,
     remind_min: Math.min(remind, MAX_REMIND_MIN), ...(remind > MAX_REMIND_MIN && { remind_capped: true }) };
@@ -158,9 +156,26 @@ export async function extractEvent(env: Env, text: string, now: number): Promise
   try {
     const out = await ask(env, eventPrompt(now), text);
     if (typeof out === "string" || out === null) return out as Failure;
-    const events = (Array.isArray(out.events) ? out.events : []).map(toDraft).filter((e: EventDraft | null): e is EventDraft => e !== null);
+    const events = (Array.isArray(out.events) ? out.events : []).map((e: any) => toDraft(e)).filter((e: EventDraft | null): e is EventDraft => e !== null);
     if (events.length) return { events };
     return askText(out);
+  } catch (e) {
+    console.error("gemini parse", e);
+    return null;
+  }
+}
+
+export async function extractEventEdit(env: Env, cur: EventRow, text: string, now: number): Promise<{ events: EventDraft[] } | { ask: string } | Failure> {
+  const iso = (ms: number) => vnNowString(ms).split(", ")[1];
+  const when = cur.all_day
+    ? `cả ngày ${iso(cur.start_at).slice(0, 10)}${cur.end_at && cur.end_at > cur.start_at + DAY ? ` đến ${iso(cur.end_at - 1).slice(0, 10)}` : ""} (all_day=true)`
+    : `từ ${iso(cur.start_at)}${cur.end_at ? ` đến ${iso(cur.end_at)}` : ""} (all_day=false)`;
+  const desc = `Sự kiện hiện tại: tiêu đề "${cur.title}", ${when}, ${cur.note ? `note="${cur.note}"` : "note=null"}, ${cur.rrule ? `repeat="${cur.rrule}"${cur.until_at ? `, until=${iso(cur.until_at).slice(0, 10)}` : ""}` : "repeat=null"}, remind_min=${cur.remind_min}.\nYêu cầu sửa: ${text}\nTrả về đúng 1 sự kiện sau khi sửa; phần nào không nhắc tới thì giữ nguyên như hiện tại.`;
+  try {
+    const out = await ask(env, eventPrompt(now), desc);
+    if (typeof out === "string" || out === null) return out as Failure;
+    const events = (Array.isArray(out.events) ? out.events : []).map((e: any) => toDraft(e, cur.remind_min)).filter((e: EventDraft | null): e is EventDraft => e !== null);
+    return events.length ? { events } : askText(out);
   } catch (e) {
     console.error("gemini parse", e);
     return null;
@@ -171,6 +186,7 @@ const editPrompt = (now: number) => `Bạn sửa một deadline theo yêu cầu 
 Bây giờ là ${vnNowString(now)} (giờ Việt Nam, UTC+07:00).
 Trả về JSON: {"title":string,"due":"YYYY-MM-DDTHH:MM:00+07:00"|null,"ask":string|null}
 - Phần nào người dùng không nhắc tới thì giữ nguyên như hiện tại.
+- Nếu người dùng yêu cầu bỏ/xoá hạn, đặt "due": null.
 - "dời 2 ngày", "lùi 1 tiếng"… tính từ hạn hiện tại.
 - Nếu không hiểu yêu cầu, đặt "ask" là một câu hỏi lại ngắn bằng tiếng Việt.${SAFETY}`;
 
@@ -181,8 +197,9 @@ export async function extractDeadlineEdit(env: Env, cur: { title: string; due: n
     const q = askText(out);
     if (q) return q;
     const title = cleanTitle(out.title) || cur.title;
-    const due = Date.parse(out.due);
-    return Number.isFinite(due) ? { title, due } : cur.due === null && typeof out.title === "string" ? { title, due: null } : null;
+    if (out.due === null && typeof out.title === "string") return { title, due: null };
+    const due = typeof out.due === "string" ? Date.parse(out.due) : NaN;
+    return Number.isFinite(due) ? { title, due } : null;
   } catch (e) {
     console.error("gemini parse", e);
     return null;

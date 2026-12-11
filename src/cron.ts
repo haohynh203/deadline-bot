@@ -1,10 +1,10 @@
 import type { Env } from "./env";
 import * as db from "./db";
 import * as tg from "./telegram";
-import { renderSummary, renderWarning, renderReminder } from "./format";
+import { renderWarning, renderReminder } from "./format";
 import { renderOverdue, renderEvening, renderWeekly, TRASH_DAYS } from "./taskview";
 import { dayStart, weekStart } from "./events";
-import { occurrencesIn, todayView } from "./views";
+import { occurrencesIn, summaryView } from "./views";
 import { vnHourMinute, MINUTE, DAY, VN_OFFSET } from "./time";
 import { MAX_REMIND_MIN } from "./gemini";
 
@@ -56,8 +56,7 @@ async function sendMorningSummary(env: Env, now: number) {
   if (h < SUMMARY_FROM_H || h >= SUMMARY_UNTIL_H) return;
   const day = dayStart(now);
   await once(env, day, "summary", async () => {
-    const agenda = await todayView(env, now, "");
-    const s = renderSummary(await db.listOpen(env.DB), now, agenda.text.trim());
+    const s = await summaryView(env, now);
     return tg.send(env, s.text, s.keyboard);
   });
 }
@@ -96,8 +95,10 @@ async function sendWeekly(env: Env, now: number) {
 }
 
 async function cleanUp(env: Env, now: number) {
+  if (vnHourMinute(now).m !== 0) return;
   await db.purgePending(env.DB, now - DAY);
   await db.purgeReminded(env.DB, now - 7 * DAY);
+  await db.purgeExceptions(env.DB, now - 30 * DAY);
   await db.purgeDaily(env.DB, now - 7 * DAY);
   await db.purgeDeleted(env.DB, now - TRASH_DAYS * DAY);
 }

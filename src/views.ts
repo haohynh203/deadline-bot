@@ -1,7 +1,7 @@
 import type { Env } from "./env";
 import type { EventDraft } from "./gemini";
 import * as db from "./db";
-import { renderList, renderDay, renderWeek, navRow, clip, escapeHtml, type Keyboard } from "./format";
+import { renderList, renderSummary, renderDay, renderWeek, navRow, clip, escapeHtml, type Keyboard } from "./format";
 import { expand, dayStart, type Occurrence } from "./events";
 import { renderDetail, renderDone, renderTrash, DONE_PAGE, TRASH_DAYS } from "./taskview";
 import { DAY } from "./time";
@@ -16,7 +16,7 @@ export const editKeyboard = (kind: "t" | "e", id: number): Keyboard => ({ inline
 export const undoKeyboard = (ids: number[]): Keyboard => ({ inline_keyboard: [[{ text: "Hoàn tác", callback_data: `un:${ids.join(",")}` }]] });
 
 export async function occurrencesIn(env: Env, from: number, to: number): Promise<Occurrence[]> {
-  return expand(await db.eventsInRange(env.DB, from, to), from, to, await db.exceptionKeys(env.DB));
+  return expand(await db.eventsInRange(env.DB, from, to), from, to, await db.exceptionKeys(env.DB, from, to));
 }
 
 const lower = (s: string) => s.toLocaleLowerCase("vi");
@@ -34,11 +34,17 @@ export const restoreKeyboard = (ids: number[]): Keyboard => {
   return { inline_keyboard: [[{ text: "Khôi phục", callback_data: data }]] };
 };
 
-export async function listView(env: Env, now: number, kw?: string): Promise<View> {
+export async function listView(env: Env, now: number, kw?: string, offset = 0): Promise<View> {
   const all = await db.listOpen(env.DB);
-  if (!kw) return renderList(all, now);
-  const items = all.filter((d) => matches(d, kw));
-  return renderList(items, now, `<b>Việc cần làm</b> · “${escapeHtml(kw)}” · ${items.length} việc`);
+  const items = kw ? all.filter((d) => matches(d, kw)) : all;
+  const start = offset > 0 && offset >= items.length ? 0 : offset;
+  const header = kw ? `<b>Việc cần làm</b> · “${escapeHtml(kw)}” · ${items.length} việc` : undefined;
+  return renderList(items, now, header, false, start, kw);
+}
+
+export async function summaryView(env: Env, now: number): Promise<View> {
+  const agenda = await todayView(env, now, "");
+  return renderSummary(await db.listOpen(env.DB), now, agenda.text.trim());
 }
 
 /** One page of finished tasks; asks for one extra row to know whether an older page exists. */

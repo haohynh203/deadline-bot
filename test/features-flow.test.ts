@@ -358,4 +358,49 @@ describe("Sửa on a preview", () => {
     await replyTo("đổi hạn", "Sửa bản nháp #77");
     expect(lastSend().text).toContain("hết hạn");
   });
+
+  it("draft reply keeps the pending draft if Gemini is busy or asks", async () => {
+    reply = gem({ items: [{ title: "Gửi báo giá", due: "2026-12-05T17:00:00+07:00" }] });
+    await plain("thứ 6 gửi báo giá");
+    await cb("dr:1", 33);
+    reply = gem({ items: [], ask: "Ngày nào?" });
+    await replyTo("đổi hạn", "Sửa bản nháp #1");
+    expect(lastSend().text).toBe("Ngày nào?");
+    await cb("ok:1");
+    expect((await row(1))!.title).toBe("Gửi báo giá");
+  });
+});
+
+describe("regression fixes", () => {
+  it("long /report keeps balanced <pre> tags", async () => {
+    for (let i = 0; i < 90; i++) {
+      const id = await add(`Công việc rất dài số ${i} ${"x".repeat(40)}`);
+      await db.markDone(env.DB, id, NOW - H);
+    }
+    await send("/report");
+    const t = lastSend().text as string;
+    expect(t.length).toBeLessThan(4096);
+    expect(t).toContain("<pre>");
+    expect(t).toContain("</pre>");
+  });
+
+  it("editing a calendar event preserves note, monthly rrule, and remind_min", async () => {
+    const id = await db.addEvent(env.DB, { title: "Họp", note: "Phòng A", start_at: NOW + DAY, end_at: null, all_day: 0, rrule: "monthly", until_at: null, remind_min: 60 }, NOW);
+    await db.markReminded(env.DB, id, NOW + DAY);
+    reply = gem({ events: [{ title: "Họp", start: "2026-12-05T15:00:00+07:00", end: null, all_day: false, repeat: "monthly", until: null, note: "Phòng A", remind_min: null }] });
+    await worker.fetch(req({ update_id: 3, message: { message_id: 20, chat: { id: 42, type: "private" }, text: "dời sang 15h", reply_to_message: { message_id: 19, from: { is_bot: true }, text: `Sửa lịch #${id}: Họp` } } }), env);
+    const ev = (await db.getEvent(env.DB, id))!;
+    expect(ev).toMatchObject({ note: "Phòng A", rrule: "monthly", remind_min: 60 });
+  });
+
+  it("voice event preview shows Nghe được; photo caption in private chat creates draft", async () => {
+    reply = gem({ heard: "tối mai đi ăn", items: [{ title: "Đi ăn", due: null, event: true }], events: [{ title: "Đi ăn", start: "2026-12-04T19:00:00+07:00", end: null, all_day: false, repeat: null, until: null, note: null, remind_min: null }] });
+    await worker.fetch(req({ update_id: 3, message: { message_id: 8, chat: { id: 42, type: "private" }, voice: { file_id: "F", duration: 10, file_size: 1000, mime_type: "audio/ogg" } } }), env);
+    expect(lastSend().text).toContain("Nghe được");
+    expect(kb(lastSend())).toContain("eo:1");
+
+    reply = gem({ items: [{ title: "Xem ảnh", due: null }] });
+    await worker.fetch(req({ update_id: 4, message: { message_id: 9, chat: { id: 42, type: "private" }, caption: "nhớ xem ảnh này" } }), env);
+    expect(lastSend().text).toContain("Xem ảnh");
+  });
 });

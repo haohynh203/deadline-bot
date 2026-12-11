@@ -6,7 +6,7 @@ import { renderDraft, renderReport, reportRange, heardLine } from "./taskview";
 import { clearChat } from "./clear";
 import { expand, overlaps, dayStart, weekStart, freeSlots } from "./events";
 import { parseAddArgs, formatVN, HOUR, DAY } from "./time";
-import { extract, extractVoice, extractEvent, extractDeadlineEdit, type Failure, type Extracted, type EventDraft, type Item } from "./gemini";
+import { extract, extractVoice, extractEvent, extractEventEdit, extractDeadlineEdit, type Failure, type Extracted, type EventDraft, type Item } from "./gemini";
 import { draftOcc, editKeyboard, restoreKeyboard, occurrencesIn, listView, doneView, trashView, todayView, weekView, detailView } from "./views";
 
 const MAX_INPUT = 500;
@@ -51,7 +51,7 @@ export async function handleCommand(env: Env, text: string, now: number, message
     case "/add": {
       const p = parseAddArgs(arg, now);
       if (!p) return tg.send(env, USAGE);
-      return saveTasks(env, [{ title: p.title, due: p.due, note: null, label: null, priority: 0, repeat: null }], now);
+      return saveOneTask(env, { title: p.title, due: p.due, note: null, label: null, priority: 0, repeat: null }, now);
     }
     case "/list": {
       const v = await listView(env, now, arg.trim() || undefined);
@@ -90,14 +90,14 @@ export async function handleCommand(env: Env, text: string, now: number, message
       const title = (bar < 0 ? arg : arg.slice(0, bar)).trim();
       const note = bar < 0 ? "" : arg.slice(bar + 1).trim();
       if (!title) return tg.send(env, "Cú pháp: <code>/todo Gọi khách | ghi chú (không bắt buộc)</code>");
-      return saveTasks(env, [{ title, due: null, note: note || null, label: null, priority: 0, repeat: null }], now);
+      return saveOneTask(env, { title, due: null, note: note || null, label: null, priority: 0, repeat: null }, now);
     }
     case "/doing": {
       const id = idsOf(arg)[0];
       const d = id ? await db.getById(env.DB, id) : null;
-      if (!id) return tg.send(env, "Cú pháp: <code>/doing 3</code>");
-      if (!d || !(await db.setDoing(env.DB, id, true))) return tg.send(env, notFound([id]));
-      return tg.send(env, `🔵 Đang làm <code>#${id}</code> <b>${escapeHtml(d.title)}</b>`);
+      if (!id) return tg.send(env, "Cú pháp: <code>/doing 3</code> (gõ lại để bỏ đang làm)");
+      if (!d || !(await db.setDoing(env.DB, id, !d.doing))) return tg.send(env, notFound([id]));
+      return tg.send(env, d.doing ? `⏸ Đã bỏ đang làm <code>#${id}</code> <b>${escapeHtml(d.title)}</b>` : `🔵 Đang làm <code>#${id}</code> <b>${escapeHtml(d.title)}</b>`);
     }
     case "/note": {
       const m = arg.match(/^(\d+)(?:\s+([\s\S]+))?$/);
@@ -181,13 +181,16 @@ async function sendDone(env: Env, now: number) {
 }
 
 /** Plain text: Gemini decides task or appointment; a preview (Lưu / Sửa / Huỷ) comes before anything is saved. */
-async function handleNatural(env: Env, text: string, now: number) {
-  const r = await extract(env, text, now);
+async function sendExtracted(env: Env, r: Extracted | Failure, now: number, src?: string) {
   if (r && typeof r === "object" && "items" in r && r.event) {
-    const e = await extractEvent(env, r.heard ?? text, now);
-    if (e && typeof e === "object" && "events" in e) return sendEventDraft(env, e.events, now, r.heard ?? text);
+    const e = await extractEvent(env, r.heard ?? src ?? "", now);
+    if (e && typeof e === "object" && "events" in e) return sendEventDraft(env, e.events, now, r.heard ?? src ?? "", r.heard);
   }
-  return sendDraft(env, r, now, text);
+  return sendDraft(env, r, now, src);
+}
+
+async function handleNatural(env: Env, text: string, now: number) {
+  return sendExtracted(env, await extract(env, text, now), now, text);
 }
 
 /** Preview of extracted tasks, or an explanation of why there are none. `src` is the text it came from, kept so "Sửa" can re-read it. */
@@ -201,27 +204,30 @@ async function sendDraft(env: Env, r: Extracted | Failure, now: number, src?: st
 /** The user replied to a "Sửa bản nháp #id" question: read the original text again together with the correction. */
 export async function handleDraftReply(env: Env, pid: number, text: string, now: number) {
   if (text.length > MAX_INPUT) return tooLong(env, MAX_INPUT);
-  const p = await db.takePending<any>(env.DB, pid);
+  const p = await db.getPending<any>(env.DB, pid);
   if (!p || typeof p.src !== "string") return tg.send(env, "Bản nháp đã xử lý hoặc hết hạn. Gửi lại nội dung nhé");
-  if (typeof p.mid === "number") await tg.editMessage(env, p.mid, "↪ Đã chỉnh, xem bản mới bên dưới");
   await tg.typing(env);
-  const combined = `${p.src}\n\nChỉnh lại theo yêu cầu: ${text}`.slice(-MAX_NOTES_INPUT);
-  if (p.kind === "event") return handleEvent(env, combined, now);
-  return sendDraft(env, await extract(env, combined, now), now, combined);
+  const combined = `${p.src.slice(0, MAX_NOTES_INPUT)}\n\nChỉnh lại theo yêu cầu: ${text}`;
+  const finish = async () => {
+    if (!(await db.takePending(env.DB, pid))) return false;
+    if (typeof p.mid === "number") await tg.editMessage(env, p.mid, "↪ Đã chỉnh, xem bản mới bên dưới");
+    return true;
+  };
+  if (p.kind === "event") {
+    const r = await extractEvent(env, combined, now);
+    if (!r || typeof r === "string" || "ask" in r) return replyExtractFail(env, r, "/event đi chơi 29/11 18h");
+    if (!(await finish())) return tg.send(env, "Bản nháp đã xử lý hoặc hết hạn. Gửi lại nội dung nhé");
+    return sendEventDraft(env, r.events, now, combined);
+  }
+  const r = await extract(env, combined, now);
+  if (!r || typeof r === "string" || "ask" in r) return replyExtractFail(env, r, "/add 05/12 17:00 Nộp báo cáo</code> hoặc <code>/todo Gọi khách");
+  if (!(await finish())) return tg.send(env, "Bản nháp đã xử lý hoặc hết hạn. Gửi lại nội dung nhé");
+  return sendExtracted(env, r, now, combined);
 }
 
-/** One task: a card with a "Sửa" button. Several: a numbered list whose /t links open each one. */
-async function saveTasks(env: Env, items: Item[], now: number, heard?: string) {
-  const ids: number[] = [];
-  for (const i of items) ids.push(await db.addDeadline(env.DB, i.title, now, i.due, { note: i.note, label: i.label, priority: i.priority, repeat: i.repeat }));
-  const head = heardLine(heard);
-  if (items.length === 1) {
-    const i = items[0];
-    return tg.send(env, `${head}✅ <b>Đã lưu</b> · <code>#${ids[0]}</code>\n${draftLine(i.title, i.due, now, i.priority, i.repeat)}${i.note ? `\n   ✎ ${escapeHtml(shortLabel(i.note, 120))}` : ""}`, editKeyboard("t", ids[0]));
-  }
-  const label = items[0].label;
-  const rows = items.map((i, k) => `${k + 1}. ${i.priority ? "🔥 " : ""}<b>${escapeHtml(shortLabel(i.title, 100))}</b>\n   ${dueText(i.due, now)} · /t${ids[k]}`);
-  return tg.send(env, clip(`${head}✅ <b>Đã lưu ${items.length} việc</b>${label ? ` · <i>${escapeHtml(label)}</i>` : ""}\n\n${rows.join("\n")}`));
+async function saveOneTask(env: Env, i: Item, now: number) {
+  const id = await db.addDeadline(env.DB, i.title, now, i.due, { note: i.note, label: i.label, priority: i.priority, repeat: i.repeat });
+  return tg.send(env, `✅ <b>Đã lưu</b> · <code>#${id}</code>\n${draftLine(i.title, i.due, now, i.priority, i.repeat)}${i.note ? `\n   ✎ ${escapeHtml(shortLabel(i.note, 120))}` : ""}`, editKeyboard("t", id));
 }
 
 const DELETE_WORDS = /^(xo[áaá]|xóa|xoá|xoa|hu[ỷủy]|huỷ|hủy|bỏ|delete)$/i;
@@ -236,7 +242,7 @@ export async function handleEditReply(env: Env, kind: string, id: number, text: 
     if (!e) return tg.send(env, `Không tìm thấy lịch #${id}`);
     if (isDelete) { await db.removeEvent(env.DB, id); return tg.send(env, `🗑 Đã xoá lịch <b>${escapeHtml(e.title)}</b>`); }
     await tg.typing(env);
-    const r = await extractEvent(env, `Sửa sự kiện "${e.title}" đang diễn ra lúc ${formatVN(e.start_at)}${e.end_at ? ` đến ${formatVN(e.end_at)}` : ""}. Yêu cầu: ${word}. Trả về sự kiện sau khi sửa, giữ nguyên phần không nhắc tới.`, now);
+    const r = await extractEventEdit(env, e, word, now);
     if (!r || typeof r === "string" || "ask" in r) return replyExtractFail(env, r, "dời sang thứ 6 5h chiều");
     await db.updateEvent(env.DB, id, r.events[0]);
     return tg.send(env, `✅ <b>Đã sửa</b>\n${eventFull(draftOcc(r.events[0]), id)}`, editKeyboard("e", id));
@@ -266,7 +272,7 @@ export async function handleVoice(env: Env, voice: { file_id: string; duration?:
   await tg.typing(env);
   const bytes = await tg.downloadFile(env, voice.file_id, MAX_VOICE_BYTES);
   if (!bytes) return tg.send(env, "Không tải được tin nhắn thoại 🎙 Thử gửi lại, hoặc gõ chữ.");
-  return sendDraft(env, await extractVoice(env, toBase64(bytes), voice.mime_type ?? "audio/ogg", now), now);
+  return sendExtracted(env, await extractVoice(env, toBase64(bytes), voice.mime_type ?? "audio/ogg", now), now);
 }
 
 async function handleEvent(env: Env, text: string, now: number) {
@@ -275,7 +281,7 @@ async function handleEvent(env: Env, text: string, now: number) {
   return sendEventDraft(env, r.events, now, text);
 }
 
-async function sendEventDraft(env: Env, events: EventDraft[], now: number, src: string) {
+async function sendEventDraft(env: Env, events: EventDraft[], now: number, src: string, heard?: string) {
   const lines: string[] = [];
   for (const d of events) {
     lines.push(eventFull(draftOcc(d)));
@@ -286,7 +292,7 @@ async function sendEventDraft(env: Env, events: EventDraft[], now: number, src: 
     if (clash.length) lines.push(`   ⚠️ trùng với: ${clash.map(eventLine).join("; ")}`);
   }
   const id = await db.addPending(env.DB, { kind: "event", events, src }, now);
-  return tg.send(env, `<b>Xem trước</b>\n\n${clip(lines.join("\n"), 3900)}\n\nLưu ${events.length > 1 ? "các sự kiện này" : "sự kiện này"}?`, {
+  return tg.send(env, `<b>Xem trước</b>\n\n${heardLine(heard)}${clip(lines.join("\n"), 3900)}\n\nLưu ${events.length > 1 ? "các sự kiện này" : "sự kiện này"}?`, {
     inline_keyboard: [[{ text: "✅ Lưu", callback_data: `eo:${id}` }, { text: "Sửa", callback_data: `dr:${id}` }, { text: "❌ Huỷ", callback_data: `en:${id}` }]],
   });
 }

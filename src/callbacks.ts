@@ -8,7 +8,7 @@ import { formatVN, DAY } from "./time";
 import type { Item, EventDraft } from "./gemini";
 
 type Draft = { kind?: string; items: Item[]; skip: number[]; heard?: string };
-import { draftOcc, editKeyboard, undoKeyboard, restoreKeyboard, listView, doneView, trashView, todayView, weekView, detailView } from "./views";
+import { draftOcc, editKeyboard, undoKeyboard, restoreKeyboard, listView, summaryView, doneView, trashView, todayView, weekView, detailView } from "./views";
 
 async function handleEventCallback(env: Env, q: any, action: string, parts: string[], now: number) {
   const msgId: number = q.message.message_id;
@@ -136,6 +136,12 @@ export async function handleCallback(env: Env, q: any, now: number) {
     return tg.answerCallback(env, q.id);
   }
 
+  if (action === "nl") { // page / filter of the task list
+    const v = await listView(env, now, more.join(":") || undefined, Math.max(0, Number(raw) || 0));
+    await tg.editMessage(env, msgId, v.text, v.keyboard);
+    return tg.answerCallback(env, q.id);
+  }
+
   if (action === "nd") { // page of the done tab
     const v = await doneView(env, now, Math.max(0, Number(raw) || 0));
     await tg.editMessage(env, msgId, v.text, v.keyboard);
@@ -173,15 +179,21 @@ export async function handleCallback(env: Env, q: any, now: number) {
     return tg.answerCallback(env, q.id, toast);
   };
   switch (action) {
-    case "ld": { // ✅ in a list: mark done, refresh the list in place
+    case "ld": { // ✅ in a list: mark done, refresh the list (keeping page & filter) in place
       const r = await db.completeTask(env.DB, id, now);
-      const v = await listView(env, now);
+      const v = await listView(env, now, more.slice(1).join(":") || undefined, Math.max(0, Number(more[0]) || 0));
       await tg.editMessage(env, msgId, v.text, v.keyboard);
       return tg.answerCallback(env, q.id, doneToast(id, r.next));
     }
-    case "rl": { // ↩️ in the done tab: reopen, refresh the tab
+    case "md": { // ✅ in the morning summary: mark done, keep greeting and today's agenda
+      const r = await db.completeTask(env.DB, id, now);
+      const v = await summaryView(env, now);
+      await tg.editMessage(env, msgId, v.text, v.keyboard);
+      return tg.answerCallback(env, q.id, doneToast(id, r.next));
+    }
+    case "rl": { // ↩️ in the done tab: reopen, refresh the same page
       await db.reopen(env.DB, id);
-      const v = await doneView(env, now);
+      const v = await doneView(env, now, Math.max(0, Number(more[0]) || 0));
       await tg.editMessage(env, msgId, v.text, v.keyboard);
       return tg.answerCallback(env, q.id, `↩️ Đã mở lại #${id}`);
     }

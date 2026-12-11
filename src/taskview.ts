@@ -23,7 +23,7 @@ export function renderDetail(d: Deadline, now: number): View {
   lines.push(`${d.due_at === null ? "Chưa có hạn" : dueText(d.due_at, now)}`);
   if (d.repeat) lines.push(`↻ ${repeatLabel(d.repeat)}`);
   if (d.label) lines.push(`<i>${escapeHtml(d.label)}</i>`);
-  lines.push(d.note ? `\n${clip(escapeHtml(d.note), 1500)}` : `\n<i>Thêm ghi chú: /note ${d.id} nội dung</i>`);
+  lines.push(d.note ? `\n${escapeHtml(shortLabel(d.note, 1500))}` : `\n<i>Thêm ghi chú: /note ${d.id} nội dung</i>`);
 
   const rows = [];
   if (d.done) rows.push([btn("↩️ Mở lại", `ro:${d.id}`)]);
@@ -44,7 +44,7 @@ export function renderDone(items: Deadline[], now: number, offset = 0, hasMore =
   if (!items.length) return { text: `${header}\n\nChưa có việc nào hoàn thành.`, keyboard: { inline_keyboard: [navRow("done")] } };
   const line = (d: Deadline, i: number) => `${i + 1}. <s>${escapeHtml(shortLabel(d.title, 100))}</s>\n   ${d.done_at === null ? `xong (không rõ ngày) · tạo ${dm(d.created_at)}` : `xong ${whenDone(d.done_at, now)}`} · /t${d.id}`;
   const text = clip(`${header}${offset ? ` · từ việc thứ ${offset + 1}` : ""}\n\n${items.map(line).join("\n")}`);
-  const rows = grid(items.map((d, i) => btn(`↩️${i + 1}`, `rl:${d.id}`)));
+  const rows = grid(items.map((d, i) => btn(`↩️${i + 1}`, offset ? `rl:${d.id}:${offset}` : `rl:${d.id}`)));
   const pager = [
     ...(offset > 0 ? [btn("◀ Mới hơn", `nd:${Math.max(0, offset - DONE_PAGE)}`)] : []),
     ...(hasMore ? [btn("Cũ hơn ▶", `nd:${offset + DONE_PAGE}`)] : []),
@@ -152,5 +152,5 @@ export function renderReport(r: ReportData, now: number): string {
   for (const d of r.done) out.push(row(d, `${dm(d.done_at!)}  `));
   if (r.doing.length) out.push("", "Đang làm:", ...r.doing.map((d) => row(d, "")));
   if (r.overdue.length) out.push("", "Quá hạn, chưa xong:", ...r.overdue.map((d) => row(d, `${dm(d.due_at!)}  `)));
-  return clip(`<b>Báo cáo công việc</b> · chạm vào khung để sao chép\n\n<pre>${out.join("\n")}</pre>`, 4000);
+  return `<b>Báo cáo công việc</b> · chạm vào khung để sao chép\n\n<pre>${clip(out.join("\n"), 3900, "… (còn nữa)")}</pre>`;
 }

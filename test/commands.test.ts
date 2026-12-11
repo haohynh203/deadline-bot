@@ -78,3 +78,12 @@ it("/clear still deletes the recent messages when older ones in the batch cannot
   for (let i = 231; i <= 250; i++) expect(deleted.has(i)).toBe(true);
   expect(deleted.has(230)).toBe(false);
 });
+
+it("fetch uses ctx.waitUntil when ExecutionContext is provided", async () => {
+  const waitUntil = vi.fn();
+  const res = await worker.fetch(req(msg("/list")), env, { waitUntil } as any);
+  expect(res.status).toBe(200);
+  expect(waitUntil).toHaveBeenCalledTimes(1);
+  await waitUntil.mock.calls[0][0];
+  expect(tg).toHaveLength(1);
+});

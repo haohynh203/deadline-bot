@@ -42,9 +42,9 @@ it("garbage → fallback, nothing saved", async () => {
 });
 
 it("API error → fallback", async () => {
-  reply = new Response("boom", { status: 500 });
+  tg = mockFetch(() => new Response("boom", { status: 500 })).tg;
   await worker.fetch(req(msg("/dl abc")), env);
-  expect(sent()[0].body.text).toContain("/add");
+  expect(sent()[0].body.text).toContain("quá tải");
 });
 
 it("ok twice saves once", async () => {

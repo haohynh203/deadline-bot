@@ -14,7 +14,7 @@ Bot Telegram cá nhân chạy trên Cloudflare Workers:
 | `/todo Gọi khách \| ghi chú` | Ghi nhanh một việc chưa có hạn (phần sau dấu `\|` là ghi chú, không bắt buộc) |
 | `/add 05/12 17:00 Nộp báo cáo` | Thêm việc có hạn (không ghi giờ thì là 23:59; ngày đã qua trong năm thì hiểu là năm sau) |
 | `/list [từ khoá]` | Việc còn mở, chia nhóm; có từ khoá thì lọc theo tên, nhãn hoặc ghi chú |
-| `/doing <id>` | Đánh dấu đang làm |
+| `/doing <id>` | Đánh dấu đang làm (gõ lại để bỏ) |
 | `/done <id> [id...]` | Đánh dấu đã xong, nhiều việc một lúc: `/done 3 4 5`. Không có số thì xem lại các việc đã xong |
 | `/hot <id>` | Đánh dấu ưu tiên 🔥 (gõ lại để bỏ). Việc ưu tiên nổi lên đầu nhóm của nó |
 | `/del <id> [id...]` | Xoá vào thùng rác (khôi phục được) |
@@ -56,6 +56,8 @@ Bot Telegram cá nhân chạy trên Cloudflare Workers:
 8. **Đăng ký webhook với Telegram:**
    ```bash
    curl "https://api.telegram.org/bot<TOKEN>/setWebhook?url=https://deadline-bot.<ten>.workers.dev&secret_token=<WEBHOOK_SECRET>"
+   # hoặc gọi route /setup trên chính Worker:
+   curl -X POST "https://deadline-bot.<ten>.workers.dev/setup" -H "X-Telegram-Bot-Api-Secret-Token: <WEBHOOK_SECRET>"
    ```
 
 Muốn đổi model Gemini thì thêm `GEMINI_MODEL = "..."` vào mục `[vars]`. Mặc định là `gemini-flash-lite-latest` (nhanh); nếu quá tải, bot tự chuyển sang `gemini-flash-latest`.
@@ -144,4 +146,4 @@ Lưu ý: nội dung tin nhắn gửi cho Gemini sẽ đi qua máy chủ Google.
 ## An toàn
 - Chỉ chat `OWNER_CHAT_ID` (và nếu đặt, chỉ người `OWNER_USER_ID`) mới dùng được bot; webhook kiểm tra `WEBHOOK_SECRET`.
 - Gemini không có công cụ nào, chỉ trả về JSON. Hướng dẫn nằm ở `systemInstruction`, tin nhắn người dùng nằm riêng và được coi là dữ liệu. Kết quả được kiểm tra lại (ngày giờ, quy tắc lặp), tiêu đề cắt ở 100 ký tự và được escape HTML.
-- Nội dung của `/add` và tin nhắn gửi cho Gemini tối đa 500 ký tự.
+- `/dl` và tin nhắn chat riêng tối đa 2000 ký tự; các lệnh khác (`/add`, `/todo`, `/note`, `/event`, `/edit`, `/editdl`) tối đa 500 ký tự.

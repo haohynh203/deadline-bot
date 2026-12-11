@@ -1,6 +1,6 @@
 import type { Deadline } from "./db";
 import { formatVN, VN_OFFSET, MINUTE, HOUR, DAY } from "./time";
-import { busyEnd, dayStart, freeSlots, type Occurrence } from "./events";
+import { busyEnd, dayStart, freeSlots, WINDOW_END_H, type Occurrence } from "./events";
 import { repeatLabel } from "./repeat";
 
 export type Keyboard = { inline_keyboard: { text: string; callback_data: string }[][] };
@@ -94,33 +94,44 @@ function line(d: Deadline, now: number, g: Group, n: number): string {
 /** Escaped title, bounded so that a single-item message always fits (rows saved before input limits). */
 export const titleHtml = (s: string) => escapeHtml(shortLabel(s, 500));
 
+const fitKw = (base: string, kw?: string) => kw && new TextEncoder().encode(`${base}:${kw}`).length <= 64 ? `${base}:${kw}` : base;
+
 /** Grouped, numbered list; one grid of ✅1 ✅2 … buttons marks a task done. */
-export function renderList(items: Deadline[], now: number, header = `<b>Việc cần làm</b>${items.length ? ` · ${items.length} việc` : ""}`, urgentOnly = false): { text: string; keyboard: Keyboard } {
+export function renderList(
+  items: Deadline[], now: number, header = `<b>Việc cần làm</b>${items.length ? ` · ${items.length} việc` : ""}`,
+  urgentOnly = false, offset = 0, kw?: string, doneAction = "ld",
+): { text: string; keyboard: Keyboard } {
   if (!items.length) return { text: `${header}\n\nKhông có việc nào 🎉`, keyboard: { inline_keyboard: [navRow("list")] } };
   const groups: Record<Group, Deadline[]> = { doing: [], overdue: [], today: [], week: [], later: [], none: [] };
   for (const d of items) groups[groupOf(d, now)].push(d);
-  let text = header;
-  const shown: Deadline[] = [];
-  // urgentOnly (the morning summary): only what is being worked on, overdue or due today; the rest is one line.
   const hidden = urgentOnly ? [...groups.week, ...groups.later, ...groups.none] : [];
-  fill: for (const k of urgentOnly ? GROUP_ORDER.slice(0, 3) : GROUP_ORDER) {
-    let head = `\n\n<b>${GROUP_TITLES[k]}</b>`;
-    for (const d of groups[k]) {
-      const add = `${head}\n${line(d, now, k, shown.length + 1)}`;
-      if (shown.length >= MAX_LIST_ITEMS || text.length + add.length > MAX_LIST_CHARS) break fill;
-      text += add;
-      head = "";
-      shown.push(d);
-    }
+  const ordered: { g: Group; d: Deadline }[] = [];
+  for (const g of urgentOnly ? GROUP_ORDER.slice(0, 3) : GROUP_ORDER) for (const d of groups[g]) ordered.push({ g, d });
+  let text = header + (offset ? ` · từ #${offset + 1}` : "");
+  const shown: Deadline[] = [];
+  let lastG: Group | null = null;
+  for (const { g, d } of ordered.slice(offset)) {
+    const head = g === lastG ? "" : `\n\n<b>${GROUP_TITLES[g]}</b>`;
+    const add = `${head}\n${line(d, now, g, shown.length + 1)}`;
+    if (shown.length >= MAX_LIST_ITEMS || text.length + add.length > MAX_LIST_CHARS) break;
+    text += add;
+    lastG = g;
+    shown.push(d);
   }
+  const rest = ordered.length - offset - shown.length;
   if (hidden.length) text += `\n\n➕ <i>${hidden.length} việc khác (tuần này, sau đó, chưa có hạn) · /list</i>`;
-  if (shown.length + hidden.length < items.length) text += `\n\n… <i>còn ${items.length - shown.length - hidden.length} việc nữa</i>`;
-  return { text, keyboard: { inline_keyboard: [...grid(shown.map((d, i) => ({ text: `✅${i + 1}`, callback_data: `ld:${d.id}` }))), navRow("list")] } };
+  if (rest > 0) text += `\n\n… <i>còn ${rest} việc nữa</i>`;
+  const doneCb = (id: number) => doneAction !== "ld" ? `${doneAction}:${id}` : offset || kw ? fitKw(`ld:${id}:${offset}`, kw) : `ld:${id}`;
+  const pager = !urgentOnly ? [
+    ...(offset > 0 ? [{ text: "◀ Trước", callback_data: fitKw(`nl:${Math.max(0, offset - MAX_LIST_ITEMS)}`, kw) }] : []),
+    ...(rest > 0 ? [{ text: "Tiếp ▶", callback_data: fitKw(`nl:${offset + shown.length}`, kw) }] : []),
+  ] : [];
+  return { text, keyboard: { inline_keyboard: [...grid(shown.map((d, i) => ({ text: `✅${i + 1}`, callback_data: doneCb(d.id) }))), ...(pager.length ? [pager] : []), navRow("list")] } };
 }
 
 /** One morning message: urgent tasks, then (if given) today's schedule. */
 export function renderSummary(items: Deadline[], now: number, agenda = "") {
-  const r = renderList(items, now, items.length ? `<b>Chào buổi sáng!</b> Bạn có ${items.length} việc` : "<b>Chào buổi sáng!</b>", true);
+  const r = renderList(items, now, items.length ? `<b>Chào buổi sáng!</b> Bạn có ${items.length} việc` : "<b>Chào buổi sáng!</b>", true, 0, undefined, "md");
   return agenda ? { ...r, text: clip(`${r.text}\n\n${agenda}`, 4000) } : r;
 }
 
@@ -136,7 +147,7 @@ export const draftLine = (title: string, due: number | null, now: number, priori
   `${priority ? "🔥 " : ""}<b>${escapeHtml(title)}</b>\n   ${dueText(due, now)}${repeat ? ` · ↻ ${repeatLabel(repeat)}` : ""}`;
 
 export const savedLine = (id: number, title: string, due: number | null) =>
-  `✅ Đã lưu <b>${escapeHtml(title)}</b>\n   ${due === null ? "chưa có hạn" : formatVN(due)} · <code>#${id}</code>`;
+  `✅ Đã lưu <b>${escapeHtml(title)}</b>\n   ${due === null ? "chưa có hạn" : formatVN(due)} · /t${id}`;
 
 // ---- events ----
 export const hm = (ms: number) => { const t = new Date(ms + VN_OFFSET); return `${pad(t.getUTCHours())}:${pad(t.getUTCMinutes())}`; };
@@ -150,18 +161,12 @@ const allDayText = (o: Occurrence) => {
 /** Time range part: "18:00–22:00", "18:00", or "Cả ngày". */
 export const eventTime = (o: Occurrence) => o.ev.all_day ? allDayText(o) : o.end === null ? hm(o.start) : `${hm(o.start)}–${hm(o.end)}`;
 
-const REPEAT_VN = (r: string | null) => {
-  if (!r) return "";
-  if (r === "daily") return " 🔁 hằng ngày";
-  return ` 🔁 ${r.slice(7).split(",").map((d) => (d === "7" ? "CN" : `T${+d + 1}`)).join(", ")} hằng tuần`;
-};
-
 export const eventLine = (o: Occurrence) =>
   `${eventTime(o)} <b>${escapeHtml(o.ev.title)}</b>${o.ev.note ? ` · 📍${escapeHtml(o.ev.note)}` : ""}`;
 
 /** Preview/saved line with date, repeat and id. */
 export const eventFull = (o: Occurrence, id?: number) =>
-  `${id ? `<code>#${id}</code> ` : ""}📅 ${dayLabel(o.start)} · ${eventLine(o)}${REPEAT_VN(o.ev.rrule)}`;
+  `${id ? `<code>#${id}</code> ` : ""}📅 ${dayLabel(o.start)} · ${eventLine(o)}${o.ev.rrule ? ` 🔁 ${repeatLabel(o.ev.rrule)}` : ""}`;
 
 const dayLabel = (ms: number) => `${weekday(ms)} ${dm(ms)}`;
 const slotText = (s: { start: number; end: number }) => `${hm(s.start)}–${s.end - dayStart(s.end) === 0 ? "24:00" : hm(s.end)}`;
@@ -173,7 +178,7 @@ export function renderDay(occs: Occurrence[], deadlines: Deadline[], day: number
   const lines = [`<b>${dayLabel(day)}</b>`];
   for (const o of mine) lines.push(` • <code>#${o.ev.id}</code> ${eventLine(o)}`);
   for (const d of dls) lines.push(` ⏰ ${hm(d.due_at!)} ${escapeHtml(d.title)}`);
-  if (day + DAY <= now) return lines.join("\n");
+  if (day + WINDOW_END_H * HOUR <= now) return lines.join("\n");
   if (!mine.length) lines.push(" ✅ trống cả ngày");
   else {
     const free = freeSlots(mine, Math.max(day, now), day + DAY, 30 * MINUTE);
@@ -185,9 +190,9 @@ export function renderDay(occs: Occurrence[], deadlines: Deadline[], day: number
 export function renderWeek(occs: Occurrence[], deadlines: Deadline[], ws: number, now: number): { text: string; keyboard: Keyboard } {
   const days = Array.from({ length: 7 }, (_, i) => ws + i * DAY);
   const text = [`📅 <b>Tuần ${dm(ws)} – ${dm(ws + 6 * DAY)}</b>`, ...days.map((d) => renderDay(occs, deadlines, d, now))].join("\n\n");
-  const rows: Keyboard["inline_keyboard"] = occs.filter((o) => busyEnd(o) > now).slice(0, 30)
-    .map((o) => [{ text: shortLabel(`🗑 ${dayLabel(o.start)} ${o.ev.title}`, 60), callback_data: `ex:${o.ev.id}:${o.start}` }]);
-  rows.push([{ text: "◀ Tuần trước", callback_data: `wk:${ws - 7 * DAY}` }, { text: "Tuần sau ▶", callback_data: `wk:${ws + 7 * DAY}` }], navRow("week"));
+  const dels = grid(occs.filter((o) => busyEnd(o) > now).slice(0, 30)
+    .map((o) => ({ text: shortLabel(`🗑 ${dayLabel(o.start)} ${o.ev.title}`, 30), callback_data: `ex:${o.ev.id}:${o.start}` })), 2);
+  const rows: Keyboard["inline_keyboard"] = [...dels, [{ text: "◀ Tuần trước", callback_data: `wk:${ws - 7 * DAY}` }, { text: "Tuần sau ▶", callback_data: `wk:${ws + 7 * DAY}` }], navRow("week")];
   return { text: clip(text, 4000, "… <i>(lịch dài quá, xem từng ngày bằng /today)</i>"), keyboard: { inline_keyboard: rows } };
 }
 

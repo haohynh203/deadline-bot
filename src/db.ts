@@ -107,7 +107,7 @@ export async function purgeDeleted(db: D1Database, before: number): Promise<void
 }
 
 export async function dueForWarning(db: D1Database, now: number): Promise<Deadline[]> {
-  return (await db.prepare(`SELECT * FROM deadlines WHERE done = 0 AND ${LIVE} AND warned = 0 AND due_at IS NOT NULL AND created_at + 0.8 * (due_at - created_at) <= ? ORDER BY due_at`).bind(now).all<Deadline>()).results;
+  return (await db.prepare(`SELECT * FROM deadlines WHERE done = 0 AND ${LIVE} AND warned = 0 AND due_at IS NOT NULL AND due_at > ?1 AND created_at + 0.8 * (due_at - created_at) <= ?1 ORDER BY due_at`).bind(now).all<Deadline>()).results;
 }
 
 export async function setWarned(db: D1Database, id: number): Promise<void> {
@@ -153,7 +153,8 @@ export async function getById(db: D1Database, id: number): Promise<Deadline | nu
 }
 
 /** SQL fragment: when due_at actually changes, measure the 80% warning from now. */
-const REBASE = "created_at = CASE WHEN due_at = ?1 THEN created_at ELSE ?2 END, warned = CASE WHEN due_at = ?1 THEN warned ELSE 0 END, overdue_asked = CASE WHEN due_at = ?1 THEN overdue_asked ELSE 0 END, due_at = ?1";
+// shortcut: created_at doubles as the 80% warning baseline on reschedule (no extra column); weekly "created" count includes rescheduled tasks.
+const REBASE = "created_at = CASE WHEN due_at IS ?1 THEN created_at ELSE ?2 END, warned = CASE WHEN due_at IS ?1 THEN warned ELSE 0 END, overdue_asked = CASE WHEN due_at IS ?1 THEN overdue_asked ELSE 0 END, due_at = ?1";
 
 export async function snooze(db: D1Database, id: number, newDue: number, now: number): Promise<void> {
   await db.prepare(`UPDATE deadlines SET ${REBASE} WHERE id = ?3`).bind(newDue, now, id).run();
@@ -171,6 +172,7 @@ export async function addEvent(db: D1Database, e: NewEvent, now: number): Promis
 
 export async function updateEvent(db: D1Database, id: number, e: NewEvent): Promise<boolean> {
   const r = await db.prepare("UPDATE events SET title=?, note=?, start_at=?, end_at=?, all_day=?, rrule=?, until_at=?, remind_min=? WHERE id=?").bind(...evVals(e), id).run();
+  if (r.meta.changes > 0) await db.prepare("DELETE FROM event_reminded WHERE event_id = ?").bind(id).run();
   return r.meta.changes > 0;
 }
 
@@ -198,9 +200,16 @@ export async function addException(db: D1Database, id: number, occStart: number)
   await db.prepare("INSERT OR IGNORE INTO event_exceptions (event_id, occ_start) VALUES (?, ?)").bind(id, occStart).run();
 }
 
-export async function exceptionKeys(db: D1Database): Promise<Set<string>> {
-  const rows = (await db.prepare("SELECT event_id, occ_start FROM event_exceptions").all<{ event_id: number; occ_start: number }>()).results;
+export async function exceptionKeys(db: D1Database, from?: number, to?: number): Promise<Set<string>> {
+  const q = from !== undefined && to !== undefined
+    ? db.prepare("SELECT event_id, occ_start FROM event_exceptions WHERE occ_start >= ? AND occ_start < ?").bind(from, to)
+    : db.prepare("SELECT event_id, occ_start FROM event_exceptions");
+  const rows = (await q.all<{ event_id: number; occ_start: number }>()).results;
   return new Set(rows.map((r) => `${r.event_id}:${r.occ_start}`));
+}
+
+export async function purgeExceptions(db: D1Database, before: number): Promise<void> {
+  await db.prepare("DELETE FROM event_exceptions WHERE occ_start < ?").bind(before).run();
 }
 
 /** True if newly recorded (i.e. not reminded before). */
@@ -225,6 +234,7 @@ export type DailyPart = "summary" | "evening" | "weekly";
 
 /** True if this part has not been sent for the day yet (and is now claimed). */
 export async function claimDaily(db: D1Database, day: number, part: DailyPart): Promise<boolean> {
+  if (await db.prepare("SELECT 1 FROM daily_sent WHERE day = ? AND part = ?").bind(day, part).first()) return false;
   return (await db.prepare("INSERT OR IGNORE INTO daily_sent (day, part) VALUES (?, ?)").bind(day, part).run()).meta.changes > 0;
 }
 

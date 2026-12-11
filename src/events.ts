@@ -19,8 +19,14 @@ export const weekStart = (ms: number) => { const d = dayStart(ms); return d - (i
 
 export const busyEnd = (o: Occurrence) => o.end ?? o.start + HOUR;
 
-function matches(rrule: string, day: number): boolean {
+function matches(rrule: string, day: number, startAt: number): boolean {
   if (rrule === "daily") return true;
+  if (rrule === "monthly") {
+    const dom = new Date(startAt + VN_OFFSET).getUTCDate();
+    const t = new Date(day + VN_OFFSET);
+    const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
+    return t.getUTCDate() === Math.min(dom, last);
+  }
   if (rrule.startsWith("weekly:")) return rrule.slice(7).split(",").map(Number).includes(isoDow(day));
   return false;
 }
@@ -45,7 +51,7 @@ export function expand(evs: EventRow[], from: number, to: number, exceptions: Se
     for (let d = Math.max(dayStart(from) - back, dayStart(ev.start_at)); d < to; d += DAY) {
       const start = d + tod;
       if (ev.until_at !== null && start > ev.until_at) break;
-      if (start >= ev.start_at && matches(ev.rrule, d)) push(start);
+      if (start >= ev.start_at && matches(ev.rrule, d, ev.start_at)) push(start);
     }
   }
   return out.sort((a, b) => a.start - b.start);

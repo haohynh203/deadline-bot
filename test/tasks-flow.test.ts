@@ -110,10 +110,12 @@ describe("meeting notes → several tasks", () => {
 });
 
 describe("status and notes", () => {
-  it("/doing marks a task as in progress", async () => {
+  it("/doing toggles a task in and out of progress", async () => {
     await add("A");
     await send("/doing 1");
     expect((await row(1))!.doing).toBe(1);
+    await send("/doing 1");
+    expect((await row(1))!.doing).toBe(0);
     await send("/doing 99");
     expect(lastSend().text).toContain("Không tìm thấy");
   });
@@ -250,14 +252,28 @@ describe("buttons", () => {
     }
   });
 
-  it("after ✅ or 🗑 from a warning, a button leads back to the list", async () => {
-    await add("A", NOW + H);
-    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => { // too old to delete → falls back to editing
-      const method = url.split("/").pop()!;
-      tg.push({ method, body: JSON.parse(String(init?.body ?? "{}")) });
-      return method === "deleteMessages" ? new Response("{}", { status: 400 }) : Response.json({ ok: true, result: {} });
-    }));
-    await cb("wd:1");
-    expect(kb(lastEdit())).toEqual(["nv:list"]);
+  it("list pagination, keyword filter preservation, done page reopen, and multi-save /t links", async () => {
+    for (let i = 1; i <= 32; i++) await add(`Việc ${i}`);
+    await send("/list");
+    expect(kb(lastSend())).toContain("nl:30");
+    await cb("nl:30");
+    expect(lastEdit().text).toContain("Việc 31");
+    expect(kb(lastEdit())).toContain("nl:0");
+
+    await add("Họp khách", null, { label: "họp" });
+    await send("/list họp");
+    expect(kb(lastSend())).toContain("ld:33:0:họp");
+
+    for (let i = 1; i <= 10; i++) await db.markDone(env.DB, i, NOW + i);
+    await cb("nd:8");
+    await cb("rl:2:8");
+    expect(kb(lastEdit())).toContain("nd:0");
+
+    await db.addPending(env.DB, { kind: "tasks", skip: [], items: [
+      { title: "X1", due: null, note: null, label: null, priority: 0, repeat: null },
+      { title: "X2", due: null, note: null, label: null, priority: 0, repeat: null },
+    ] }, NOW);
+    await cb("ok:1");
+    expect(lastEdit().text).toContain("/t34");
   });
 });

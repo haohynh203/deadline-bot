@@ -131,3 +131,10 @@ it("one-week reminder is sent on time, once, with the date", async () => {
   expect(r).toHaveLength(1);
   expect(r[0].body.text).toContain("10/12");
 });
+
+it("/today after 22:00 VN does not say kín lịch", async () => {
+  await db.addEvent(env.DB, { ...ev, start_at: t(25, 11, 9), end_at: t(25, 11, 10) }, NOW);
+  vi.setSystemTime(t(25, 11, 22, 30));
+  await send("/today");
+  expect(last().text).not.toContain("kín lịch");
+});

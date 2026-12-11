@@ -21,10 +21,11 @@ it("warns once at 80%", async () => {
   expect(tg).toHaveLength(1);
 });
 
-it("already past due on creation → warned next run", async () => {
+it("already past due on creation → overdue nudge once, not warned", async () => {
   await addDeadline(env.DB, "A", T0, T0 - H);
   await runCron(env, T0 + 60_000);
-  expect(tg.filter((c) => c.body.text.includes("Sắp hết hạn"))).toHaveLength(1);
+  expect(tg.filter((c) => c.body.text.includes("Sắp hết hạn"))).toHaveLength(0);
+  expect(tg.filter((c) => c.body.text.includes("Đã quá hạn"))).toHaveLength(1);
 });
 
 it("done items not warned", async () => {
@@ -122,11 +123,19 @@ it("a network exception does not crash cron or lose reminders", async () => {
   vi.restoreAllMocks();
 });
 
-it("unchanged edit counts as success without logging", async () => {
-  const { editMessage } = await import("../src/telegram");
-  const log = vi.spyOn(console, "error").mockImplementation(() => {});
-  vi.stubGlobal("fetch", vi.fn(async () => new Response('{"description":"Bad Request: message is not modified"}', { status: 400 })));
-  expect(await editMessage(env, 1, "x")).toBe(true);
-  expect(log).not.toHaveBeenCalled();
-  vi.restoreAllMocks();
+it("morning summary md: button keeps today's schedule; cleanUp skips non-zero minutes", async () => {
+  const seven = Date.UTC(2026, 10, 26, 0, 0);
+  await addDeadline(env.DB, "A", seven, seven + 5 * H);
+  await runCron(env, seven);
+  const { default: worker } = await import("../src/index");
+  const { req } = await import("./helpers");
+  await worker.fetch(req({ update_id: 2, callback_query: { id: "q", data: "md:1", message: { message_id: 9, chat: { id: 42 } } } }), env);
+  const edit = tg.find((c) => c.method === "editMessageText")!.body;
+  expect(edit.text).toContain("Chào buổi sáng");
+  expect(edit.text).toContain("trống cả ngày");
+
+  const { addPending } = await import("../src/db");
+  await addPending(env.DB, [], seven - 25 * H);
+  await runCron(env, seven + 60_000);
+  expect(((await env.DB.prepare("SELECT COUNT(*) c FROM pending").first()) as any).c).toBe(1);
 });
