@@ -47,7 +47,7 @@ it("/editdl bad id / unknown / ask / busy", async () => {
   expect((await db.getById(env.DB, id))!.due_at).toBe(t(27, 11, 17));
 });
 
-it("/editdl re-bases the warning only when due changes", async () => {
+it("/editdl re-arms the reminder only when due changes, without altering created_at", async () => {
   const id = await db.addDeadline(env.DB, "A", NOW - 1000, t(27, 11, 17));
   await env.DB.prepare("UPDATE deadlines SET warned = 1").run();
   reply = gem({ title: "B", due: "2026-11-27T17:00:00+07:00" });
@@ -55,14 +55,14 @@ it("/editdl re-bases the warning only when due changes", async () => {
   expect(await db.getById(env.DB, id)).toMatchObject({ title: "B", created_at: NOW - 1000, warned: 1 });
   reply = gem({ title: "B", due: "2026-11-28T17:00:00+07:00" });
   await send(`/editdl ${id} dời`);
-  expect(await db.getById(env.DB, id)).toMatchObject({ created_at: NOW, warned: 0 });
+  expect(await db.getById(env.DB, id)).toMatchObject({ created_at: NOW - 1000, warned: 0 });
 });
 
 it("/editdl can clear a due date, and renaming an undated task keeps created_at", async () => {
   const dated = await db.addDeadline(env.DB, "A", NOW - 1000, t(27, 11, 17));
   reply = gem({ title: "A", due: null });
   await send(`/editdl ${dated} bỏ hạn`);
-  expect(await db.getById(env.DB, dated)).toMatchObject({ due_at: null, created_at: NOW });
+  expect(await db.getById(env.DB, dated)).toMatchObject({ due_at: null, created_at: NOW - 1000 });
 
   const undated = await db.addDeadline(env.DB, "B", NOW - 5000, null);
   reply = gem({ title: "B mới", due: null });

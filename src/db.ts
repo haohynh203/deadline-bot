@@ -8,37 +8,33 @@ export type Deadline = {
   deleted_at: number | null; priority: number; repeat: string | null; next_id: number | null; overdue_asked: number;
 };
 
-type Extra = { note?: string | null; label?: string | null; priority?: number; repeat?: string | null };
+type Extra = { note?: string | null; label?: string | null; repeat?: string | null };
 
 export async function addDeadline(db: D1Database, title: string, created: number, due: number | null, extra: Extra = {}): Promise<number> {
-  const r = await db.prepare("INSERT INTO deadlines (title, created_at, due_at, note, label, priority, repeat) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .bind(title, created, due, extra.note ?? null, extra.label ?? null, extra.priority ? 1 : 0, extra.repeat ?? null).run();
+  const r = await db.prepare("INSERT INTO deadlines (title, created_at, due_at, note, label, priority, repeat) VALUES (?, ?, ?, ?, ?, 0, ?)")
+    .bind(title, created, due, extra.note ?? null, extra.label ?? null, extra.repeat ?? null).run();
   return Number(r.meta.last_row_id);
 }
 
 const LIVE = "deleted_at IS NULL";
 
-/** Open tasks: priority first, then dated ones by due time, then those without a deadline in creation order. */
+/** Open tasks: dated ones by due time, then those without a deadline in creation order. */
 export async function listOpen(db: D1Database): Promise<Deadline[]> {
-  return (await db.prepare(`SELECT * FROM deadlines WHERE done = 0 AND ${LIVE} ORDER BY priority DESC, due_at IS NULL, due_at, id`).all<Deadline>()).results;
+  return (await db.prepare(`SELECT * FROM deadlines WHERE done = 0 AND ${LIVE} ORDER BY due_at IS NULL, due_at, id`).all<Deadline>()).results;
 }
 
-/** Open tasks that are past their due time. */
-export async function listOverdue(db: D1Database, now: number): Promise<Deadline[]> {
-  return (await db.prepare(`SELECT * FROM deadlines WHERE done = 0 AND ${LIVE} AND due_at IS NOT NULL AND due_at <= ? ORDER BY due_at`).bind(now).all<Deadline>()).results;
-}
-
-/** Finished tasks, newest first. Tasks finished before `done_at` existed are ordered by their creation time. */
-export async function listDone(db: D1Database, offset: number, limit: number): Promise<Deadline[]> {
-  return (await db.prepare(`SELECT * FROM deadlines WHERE done = 1 AND ${LIVE} ORDER BY COALESCE(done_at, created_at) DESC, id DESC LIMIT ? OFFSET ?`).bind(limit, offset).all<Deadline>()).results;
+/** All live tasks (open first, then completed, newest first). */
+export async function listAll(db: D1Database): Promise<Deadline[]> {
+  return (await db.prepare(`SELECT * FROM deadlines WHERE ${LIVE} ORDER BY done ASC, COALESCE(done_at, due_at, created_at) DESC, id DESC`).all<Deadline>()).results;
 }
 
 export async function listDoneBetween(db: D1Database, from: number, to: number): Promise<Deadline[]> {
-  return (await db.prepare(`SELECT * FROM deadlines WHERE done = 1 AND ${LIVE} AND done_at >= ? AND done_at < ? ORDER BY done_at`).bind(from, to).all<Deadline>()).results;
-}
-
-export async function countCreatedBetween(db: D1Database, from: number, to: number): Promise<number> {
-  return (await db.prepare(`SELECT COUNT(*) AS n FROM deadlines WHERE ${LIVE} AND created_at >= ? AND created_at < ?`).bind(from, to).first<{ n: number }>())!.n;
+  const { results } = await db.prepare(
+    `SELECT * FROM deadlines WHERE done = 1 AND ${LIVE} AND done_at >= ?1 AND done_at < ?2
+     UNION ALL
+     SELECT * FROM deadlines WHERE done = 1 AND ${LIVE} AND done_at IS NULL AND created_at >= ?1 AND created_at < ?2`,
+  ).bind(from, to).all<Deadline>();
+  return results.sort((a, b) => (a.done_at ?? a.created_at) - (b.done_at ?? b.created_at) || a.id - b.id);
 }
 
 export async function markDone(db: D1Database, id: number, now: number): Promise<boolean> {
@@ -51,7 +47,7 @@ export async function completeTask(db: D1Database, id: number, now: number): Pro
   const t = await db.prepare("SELECT * FROM deadlines WHERE id = ?").bind(id).first<Deadline>();
   const due = t?.repeat && t.due_at !== null ? nextDue(t.repeat, t.due_at, now) : null;
   if (!t || due === null) return { ok: true, next: null };
-  const nextId = await addDeadline(db, t.title, now, due, { note: t.note, label: t.label, priority: t.priority, repeat: t.repeat });
+  const nextId = await addDeadline(db, t.title, now, due, { note: t.note, label: t.label, repeat: t.repeat });
   await db.prepare("UPDATE deadlines SET next_id = ? WHERE id = ?").bind(nextId, id).run();
   return { ok: true, next: { id: nextId, due } };
 }
@@ -70,10 +66,6 @@ export async function setDoing(db: D1Database, id: number, on: boolean): Promise
   return (await db.prepare(`UPDATE deadlines SET doing = ? WHERE id = ? AND done = 0 AND ${LIVE}`).bind(on ? 1 : 0, id).run()).meta.changes > 0;
 }
 
-export async function togglePriority(db: D1Database, id: number): Promise<boolean> {
-  return (await db.prepare(`UPDATE deadlines SET priority = 1 - priority WHERE id = ? AND done = 0 AND ${LIVE}`).bind(id).run()).meta.changes > 0;
-}
-
 export async function setNote(db: D1Database, id: number, note: string | null): Promise<void> {
   await db.prepare("UPDATE deadlines SET note = ? WHERE id = ?").bind(note, id).run();
 }
@@ -82,45 +74,21 @@ export async function appendNote(db: D1Database, id: number, text: string): Prom
   await db.prepare("UPDATE deadlines SET note = CASE WHEN note IS NULL OR note = '' THEN ?1 ELSE note || char(10) || ?1 END WHERE id = ?2").bind(text, id).run();
 }
 
-/** Moves a task to the trash (kept 7 days, see purgeDeleted). */
-export async function remove(db: D1Database, id: number, now: number): Promise<boolean> {
-  return (await db.prepare(`UPDATE deadlines SET deleted_at = ? WHERE id = ? AND ${LIVE}`).bind(now, id).run()).meta.changes > 0;
+export async function remove(db: D1Database, id: number): Promise<boolean> {
+  return (await db.prepare(`DELETE FROM deadlines WHERE id = ? AND ${LIVE}`).bind(id).run()).meta.changes > 0;
 }
 
-export async function restore(db: D1Database, ids: number[]): Promise<number> {
-  let n = 0;
-  for (const id of ids) n += (await db.prepare("UPDATE deadlines SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL").bind(id).run()).meta.changes;
-  return n;
+/** Open dated tasks whose reminder time has arrived (within 6h) and have not been notified yet. */
+export async function dueForReminder(db: D1Database, now: number): Promise<Deadline[]> {
+  return (await db.prepare(`SELECT * FROM deadlines WHERE done = 0 AND ${LIVE} AND warned = 0 AND due_at IS NOT NULL AND due_at <= ?1 AND due_at > ?1 - 21600000 ORDER BY due_at`).bind(now).all<Deadline>()).results;
 }
 
-export async function listTrash(db: D1Database, since: number): Promise<Deadline[]> {
-  return (await db.prepare("SELECT * FROM deadlines WHERE deleted_at >= ? ORDER BY deleted_at DESC LIMIT 15").bind(since).all<Deadline>()).results;
+export async function setWarned(db: D1Database, id: number): Promise<boolean> {
+  return (await db.prepare("UPDATE deadlines SET warned = 1 WHERE id = ? AND warned = 0").bind(id).run()).meta.changes > 0;
 }
 
-/** Really deletes a task (used by "undo" right after creating it). */
-export async function discard(db: D1Database, id: number): Promise<void> {
-  await db.prepare("DELETE FROM deadlines WHERE id = ?").bind(id).run();
-}
-
-export async function purgeDeleted(db: D1Database, before: number): Promise<void> {
-  await db.prepare("DELETE FROM deadlines WHERE deleted_at < ?").bind(before).run();
-}
-
-export async function dueForWarning(db: D1Database, now: number): Promise<Deadline[]> {
-  return (await db.prepare(`SELECT * FROM deadlines WHERE done = 0 AND ${LIVE} AND warned = 0 AND due_at IS NOT NULL AND due_at > ?1 AND created_at + 0.8 * (due_at - created_at) <= ?1 ORDER BY due_at`).bind(now).all<Deadline>()).results;
-}
-
-export async function setWarned(db: D1Database, id: number): Promise<void> {
-  await db.prepare("UPDATE deadlines SET warned = 1 WHERE id = ?").bind(id).run();
-}
-
-/** Tasks that went overdue within the last 6 hours and were not asked about yet. */
-export async function overdueToNudge(db: D1Database, now: number): Promise<Deadline[]> {
-  return (await db.prepare(`SELECT * FROM deadlines WHERE done = 0 AND ${LIVE} AND overdue_asked = 0 AND due_at IS NOT NULL AND due_at <= ?1 AND due_at > ?1 - 21600000 ORDER BY due_at`).bind(now).all<Deadline>()).results;
-}
-
-export async function setOverdueAsked(db: D1Database, id: number): Promise<void> {
-  await db.prepare("UPDATE deadlines SET overdue_asked = 1 WHERE id = ?").bind(id).run();
+export async function unwarn(db: D1Database, id: number): Promise<void> {
+  await db.prepare("UPDATE deadlines SET warned = 0 WHERE id = ?").bind(id).run();
 }
 
 export async function addPending(db: D1Database, payload: unknown, now: number): Promise<number> {
@@ -152,12 +120,11 @@ export async function getById(db: D1Database, id: number): Promise<Deadline | nu
   return db.prepare(`SELECT * FROM deadlines WHERE id = ? AND ${LIVE}`).bind(id).first<Deadline>();
 }
 
-/** SQL fragment: when due_at actually changes, measure the 80% warning from now. */
-// shortcut: created_at doubles as the 80% warning baseline on reschedule (no extra column); weekly "created" count includes rescheduled tasks.
-const REBASE = "created_at = CASE WHEN due_at IS ?1 THEN created_at ELSE ?2 END, warned = CASE WHEN due_at IS ?1 THEN warned ELSE 0 END, overdue_asked = CASE WHEN due_at IS ?1 THEN overdue_asked ELSE 0 END, due_at = ?1";
+/** SQL fragment: when due_at changes, allow reminding again without altering created_at. */
+const REBASE = "warned = CASE WHEN due_at IS ?1 THEN warned ELSE 0 END, due_at = ?1";
 
-export async function snooze(db: D1Database, id: number, newDue: number, now: number): Promise<void> {
-  await db.prepare(`UPDATE deadlines SET ${REBASE} WHERE id = ?3`).bind(newDue, now, id).run();
+export async function snooze(db: D1Database, id: number, newDue: number): Promise<void> {
+  await db.prepare(`UPDATE deadlines SET ${REBASE} WHERE id = ?2`).bind(newDue, id).run();
 }
 
 // ---- events ----
@@ -225,12 +192,18 @@ export async function unmarkReminded(db: D1Database, id: number, occStart: numbe
   await db.prepare("DELETE FROM event_reminded WHERE event_id = ? AND occ_start = ?").bind(id, occStart).run();
 }
 
-export async function updateDeadline(db: D1Database, id: number, title: string, due: number | null, now: number): Promise<boolean> {
-  return (await db.prepare(`UPDATE deadlines SET title = ?3, ${REBASE} WHERE id = ?4`).bind(due, now, title, id).run()).meta.changes > 0;
+/** Largest positive remind_min among timed events, or 0 if none have reminders. */
+export async function maxRemindMin(db: D1Database): Promise<number> {
+  const r = await db.prepare("SELECT MAX(remind_min) AS m FROM events WHERE all_day = 0 AND remind_min > 0").first<{ m: number | null }>();
+  return r?.m ?? 0;
+}
+
+export async function updateDeadline(db: D1Database, id: number, title: string, due: number | null): Promise<boolean> {
+  return (await db.prepare(`UPDATE deadlines SET title = ?2, ${REBASE} WHERE id = ?3`).bind(due, title, id).run()).meta.changes > 0;
 }
 
 // ---- daily summary ----
-export type DailyPart = "summary" | "evening" | "weekly";
+export type DailyPart = "summary" | "weekly";
 
 /** True if this part has not been sent for the day yet (and is now claimed). */
 export async function claimDaily(db: D1Database, day: number, part: DailyPart): Promise<boolean> {

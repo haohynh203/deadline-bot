@@ -1,9 +1,9 @@
 # Deadline Bot
 
-Bot Telegram cá nhân chạy trên Cloudflare Workers:
-- Lưu deadline bằng `/add` hoặc câu tự nhiên (do Gemini phân tích).
-- Gửi bản tóm tắt lúc 07:00 sáng mỗi ngày. Nếu lượt đó bị lỡ hoặc gửi lỗi, bot gửi bù trước 12:00, mỗi ngày một lần.
-- Cảnh báo một lần khi đã trôi qua 80% thời hạn.
+Bot Telegram cá nhân chạy trên Cloudflare Workers để ghi lịch hẹn, task, ghi chú công việc và tracking theo tuần:
+- Lưu lịch, task, ghi chú bằng `/dl`, `/todo`, `/add`, `/event` hoặc nhắn/gửi voice thẳng trong chat riêng.
+- Nhắc trước lịch hẹn (`remind_min`, mặc định 30 phút) và nhắc đúng giờ hạn của task (`🔔 Nhắc việc`).
+- Tóm tắt sáng lúc 07:00 mỗi ngày (gửi bù trước 12:00 nếu lỡ) và tự động gửi báo cáo tuần lúc 20:00 Chủ nhật.
 
 ## Lệnh
 | Lệnh | Ý nghĩa |
@@ -12,21 +12,19 @@ Bot Telegram cá nhân chạy trên Cloudflare Workers:
 | `/dl <ghi chú họp hoặc câu bình thường>` | Gemini tách thành nhiều việc (có hạn hoặc không, kèm ghi chú, nhãn buổi họp). Xem trước, bấm số để bỏ bớt, rồi ✅ Lưu. Trong chat riêng không cần gõ `/dl`, cứ gửi thẳng. Tối đa 2000 ký tự |
 | 🎙 *tin nhắn thoại* | Chat riêng: gửi voice (tối đa 3 phút), Gemini nghe rồi tách việc như ghi chú gõ tay, kèm dòng "Nghe được: …" để bạn kiểm tra trước khi lưu |
 | `/todo Gọi khách \| ghi chú` | Ghi nhanh một việc chưa có hạn (phần sau dấu `\|` là ghi chú, không bắt buộc) |
-| `/add 05/12 17:00 Nộp báo cáo` | Thêm việc có hạn (không ghi giờ thì là 23:59; ngày đã qua trong năm thì hiểu là năm sau) |
+| `/add 05/12 15:00 Nộp báo cáo` | Thêm việc có hạn (không ghi giờ thì là 09:00 sáng; ngày đã qua trong năm thì hiểu là năm sau) |
 | `/list [từ khoá]` | Việc còn mở, chia nhóm; có từ khoá thì lọc theo tên, nhãn hoặc ghi chú |
+| `/find <từ khoá>` | Tìm trong tất cả việc (cả đã xong) theo tên, nhãn hoặc ghi chú |
 | `/doing <id>` | Đánh dấu đang làm (gõ lại để bỏ) |
-| `/done <id> [id...]` | Đánh dấu đã xong, nhiều việc một lúc: `/done 3 4 5`. Không có số thì xem lại các việc đã xong |
-| `/hot <id>` | Đánh dấu ưu tiên 🔥 (gõ lại để bỏ). Việc ưu tiên nổi lên đầu nhóm của nó |
-| `/del <id> [id...]` | Xoá vào thùng rác (khôi phục được) |
-| `/report [tuần trước\|tháng\|tháng trước]` | Báo cáo công việc đã xong (mặc định tuần này) trong một khung chạm để sao chép, kèm việc đang làm và quá hạn |
+| `/done <id> [id...]` | Đánh dấu đã xong, nhiều việc một lúc: `/done 3 4 5`. Không có số thì xem tracking tuần hiện tại |
+| `/del <id> [id...]` | Xoá việc |
+| `/report [tuần trước\|tháng\|tháng trước] [\| từ khoá]` | Báo cáo công việc (mặc định tuần này) trong một khung chạm để sao chép |
 | `/clear [n]` | Dọn chat: xoá ~100 tin gần nhất (tối đa 500; Telegram chỉ cho xoá tin dưới 48 giờ), rồi hiện lại danh sách |
-| `/trash` | Thùng rác: việc đã xoá trong 7 ngày qua, bấm ↩️ để khôi phục. Sau 7 ngày mới xoá hẳn |
 | `/note <id> [nội dung]` | Thêm ghi chú vào việc; không có nội dung thì xem; `-` thì xoá ghi chú |
 | `/editdl <id> thay đổi` | Sửa tên hoặc hạn bằng câu tự nhiên (việc chưa có hạn cũng đặt được hạn lần đầu) |
 | `/event nội dung` | Thêm sự kiện vào lịch |
-| `/today` | Lịch hôm nay |
-| `/week` | Lịch tuần và giờ trống |
-| `/free <giờ>` | Khoảng trống trong 7 ngày tới (mặc định 1 giờ) |
+| `/today` | Lịch & hạn hôm nay |
+| `/week` | Tracking lịch, việc đã xong, việc đang mở & tồn theo từng tuần (`◀ Tuần trước / Tuần sau ▶`) |
 | `/edit <id> nội dung` | Sửa sự kiện (viết lại toàn bộ nội dung) |
 | `/delevent <id>` | Xoá sự kiện |
 
@@ -65,15 +63,13 @@ Muốn đổi model Gemini thì thêm `GEMINI_MODEL = "..."` vào mục `[vars]`
 ## Việc (task)
 Mỗi việc có tên, hạn (không bắt buộc), ghi chú, nhãn và trạng thái ⬜ Cần làm → 🔵 Đang làm → ✅ Xong.
 - `/list` chia nhóm: 🔵 Đang làm, 🔴 Quá hạn, 🟠 Hôm nay, 🟡 Tuần này, ⚪ Sau đó, ⬜ Chưa có hạn.
-- Chỉ việc có hạn mới bị cảnh báo 80%. Việc chưa có hạn vẫn nằm trong bản tóm tắt 7h sáng.
-- Việc xong không biến mất: xem ở nút **✅ Đã xong** hoặc `/done` (mới nhất trước, có nút ◀ ▶ để lật trang), bấm ↩️ để mở lại. Mỗi dòng ghi ngày giờ hoàn thành. Việc xong từ trước bản này không có ngày hoàn thành nên ghi "không rõ ngày" kèm ngày tạo và xếp theo ngày tạo.
+- Chỉ việc có hạn mới được nhắc đúng giờ (`🔔 Nhắc việc`). Việc chưa có hạn không nhắc riêng nhưng vẫn nằm trong bản tóm tắt 7h sáng.
+- Việc xong không biến mất: xem theo từng tuần ở `/week` (hoặc `/done` không kèm số), và mở lại được từ thẻ chi tiết (`/t12`).
 - Thẻ chi tiết (mở bằng `/t12`): ▶ Bắt đầu / ⏸ Bỏ đang làm, ✅ Xong, ⏳ Dời 1 ngày, 🗑 Xoá.
 
-### Việc lặp lại, nhắc quá hạn, tổng kết
+### Việc lặp lại và báo cáo định kỳ
 - **Lặp lại:** nói ngay trong câu, ví dụ "mỗi thứ 6 nộp báo cáo 5h chiều" (`daily`, `weekly:1,5`, `monthly`). Khi bạn đánh dấu xong, bot tự tạo lần kế tiếp (lần đầu tiên sau thời điểm hiện tại, giữ nguyên giờ). Mở lại việc đã xong thì bản kế tiếp tự tạo cũng bị bỏ, trừ khi bạn đã bắt đầu làm nó.
-- **Hỏi khi quá hạn:** ngay sau khi một việc quá hạn (trong vòng 6 giờ), bot hỏi một lần: ✅ Xong hay ⏳ Dời 1 ngày. Việc đã trễ từ lâu không bị hỏi.
-- **21:00 mỗi ngày:** tổng kết việc đã xong hôm nay, việc quá hạn (có nút dời hết sang ngày mai, giữ nguyên giờ) và việc đến hạn ngày mai. Không có gì để báo thì bot im.
-- **20:00 Chủ nhật:** thống kê tuần: số việc xong, tỷ lệ đúng hạn, việc thêm mới, quá hạn, còn mở.
+- **20:00 Chủ nhật:** tự động gửi báo cáo công việc tuần (`/report`) trong khung chạm để sao chép.
 
 ## Menu lệnh (chạy một lần)
 Khi gõ `/` trong Telegram, menu lệnh sẽ hiện ra:
@@ -83,19 +79,17 @@ curl -s "https://api.telegram.org/bot<TOKEN>/setMyCommands" -H "content-type: ap
  {"command":"todo","description":"Ghi nhanh một việc chưa có hạn"},
  {"command":"add","description":"Thêm việc có hạn: dd/mm hh:mm nội dung"},
  {"command":"list","description":"Việc còn mở (lọc: /list từ khoá)"},
+ {"command":"find","description":"Tìm mọi việc kể cả đã xong"},
  {"command":"doing","description":"Đang làm: /doing <id>"},
- {"command":"done","description":"Xong: /done 3 4 5 (không số: xem đã xong)"},
+ {"command":"done","description":"Xong: /done 3 4 5 (không số: xem tuần này)"},
  {"command":"note","description":"Ghi chú: /note <id> nội dung"},
- {"command":"hot","description":"Ưu tiên 🔥: /hot <id>"},
- {"command":"report","description":"Báo cáo việc đã xong (tuần/tháng)"},
+ {"command":"report","description":"Báo cáo việc (tuần/tháng)"},
  {"command":"clear","description":"Dọn chat cho gọn"},
- {"command":"trash","description":"Thùng rác: khôi phục việc đã xoá"},
  {"command":"del","description":"Xoá: /del <id>"},
  {"command":"editdl","description":"Sửa hạn: /editdl <id> thay đổi"},
  {"command":"event","description":"Thêm sự kiện vào lịch"},
  {"command":"today","description":"Lịch hôm nay"},
- {"command":"week","description":"Lịch tuần + giờ trống"},
- {"command":"free","description":"Tìm khoảng trống: /free <giờ>"},
+ {"command":"week","description":"Tracking lịch & việc theo tuần"},
  {"command":"edit","description":"Sửa sự kiện: /edit <id> nội dung"},
  {"command":"delevent","description":"Xoá sự kiện: /delevent <id>"},
  {"command":"help","description":"Hướng dẫn"}]}'

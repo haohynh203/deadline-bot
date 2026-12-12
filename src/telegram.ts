@@ -42,10 +42,14 @@ export async function downloadFile(env: Env, fileId: string, maxBytes: number): 
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ file_id: fileId }), signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!meta.ok) { console.error("telegram getFile", meta.status); return null; }
-    const path = ((await meta.json()) as any)?.result?.file_path;
+    const result = ((await meta.json()) as any)?.result;
+    if (typeof result?.file_size === "number" && result.file_size > maxBytes) return null;
+    const path = result?.file_path;
     if (typeof path !== "string") return null;
     const r = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${path}`, { signal: AbortSignal.timeout(TIMEOUT_MS * 2) });
     if (!r.ok) { console.error("telegram download", r.status); return null; }
+    const len = Number(r.headers.get("content-length"));
+    if (Number.isFinite(len) && len > maxBytes) return null;
     const bytes = new Uint8Array(await r.arrayBuffer());
     return bytes.length > 0 && bytes.length <= maxBytes ? bytes : null;
   } catch (e) {

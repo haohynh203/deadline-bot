@@ -60,9 +60,9 @@ describe("meeting notes → several tasks", () => {
 
   const L = "họp 03/12";
   const seedDraft = () => db.addPending(env.DB, { kind: "tasks", skip: [], items: [
-    { title: "Nộp báo cáo", due: Date.UTC(2026, 11, 5, 10, 0), note: null, label: L, priority: 0, repeat: null },
-    { title: "Gọi khách", due: null, note: "số 0901", label: L, priority: 0, repeat: null },
-    { title: "Đặt phòng", due: null, note: null, label: L, priority: 0, repeat: null },
+    { title: "Nộp báo cáo", due: Date.UTC(2026, 11, 5, 10, 0), note: null, label: L, repeat: null },
+    { title: "Gọi khách", due: null, note: "số 0901", label: L, repeat: null },
+    { title: "Đặt phòng", due: null, note: null, label: L, repeat: null },
   ] }, NOW);
 
   it("meeting notes: preview first; saving gives label and note, and a list of /t links", async () => {
@@ -143,15 +143,12 @@ describe("status and notes", () => {
     expect(await row(3)).toBeNull();
   });
 
-  it("/done with no id (and /history) shows recently finished tasks", async () => {
+  it("/done with no id opens current week tracking", async () => {
     const a = await add("Xong rồi"); await db.markDone(env.DB, a, NOW - H);
     await add("Còn mở");
     await send("/done");
     expect(lastSend().text).toContain("Xong rồi");
-    expect(lastSend().text).not.toContain("Còn mở");
-    tg.length = 0;
-    await send("/history");
-    expect(lastSend().text).toContain("Xong rồi");
+    expect(lastSend().text).toContain("Còn mở");
   });
 
   it("/list <từ khoá> filters by title, label or note; says so when nothing matches", async () => {
@@ -190,7 +187,7 @@ describe("buttons", () => {
     await cb("dt:1");
     expect(lastEdit().message_id).toBe(9);
     expect(lastEdit().text).toContain("ghi chú");
-    expect(kb(lastEdit())).toEqual(["dd:1", "st:1", "pr:1", "sd:1", "rm:1", "nv:list"]);
+    expect(kb(lastEdit())).toEqual(["dd:1", "st:1", "sd:1", "nt:1", "rm:1", "nv:list", "nv:week"]);
   });
 
   it("start / stop / done / reopen walk through the statuses and re-render the card", async () => {
@@ -216,43 +213,25 @@ describe("buttons", () => {
     expect(kb(lastEdit())).toContain("sd:1");
   });
 
-  it("✅ in the list marks done and refreshes the list; the task shows up in the done tab", async () => {
+  it("✅ in the list marks done and refreshes the list; the task shows up in /week", async () => {
     await add("A"); await add("B");
     await cb("ld:1");
     expect((await row(1))!.done).toBe(1);
     expect(lastEdit().text).not.toContain("A</b>");
-    await cb("nv:done");
-    expect(lastEdit().text).toContain("<s>A</s>");
-  });
-
-  it("the done tab pages through more than one screen of finished tasks", async () => {
-    for (let i = 1; i <= 10; i++) { const id = await add(`Việc ${i}`); await db.markDone(env.DB, id, NOW - (11 - i) * H); }
-    await send("/done");
-    expect(lastSend().text).toContain("Việc 10");
-    expect(lastSend().text).not.toContain("Việc 1<");
-    expect(kb(lastSend())).toContain("nd:8");
-    await cb("nd:8");
-    expect(lastEdit().text).toContain("Việc 1");
-    expect(lastEdit().text).not.toContain("Việc 10");
-    expect(kb(lastEdit())).toContain("nd:0");
-  });
-
-  it("↩️ in the done tab reopens and refreshes that tab", async () => {
-    const a = await add("A"); await db.markDone(env.DB, a, NOW);
-    await cb("rl:1");
-    expect((await row(1))!.done).toBe(0);
-    expect(lastEdit().text).toContain("Chưa có việc nào");
+    await cb("nv:week");
+    expect(lastEdit().text).toContain("ĐÃ XONG (1)");
+    expect(lastEdit().text).toContain("A");
   });
 
   it("buttons for a task that no longer exists answer gracefully, for every action", async () => {
-    for (const a of ["dt", "st", "dd", "ro", "sd", "rl", "ld", "wd", "rm"]) {
+    for (const a of ["dt", "st", "dd", "ro", "sd", "ld", "wd", "rm"]) {
       tg.length = 0;
       await cb(`${a}:99`);
       expect(tg.find((c) => c.method === "answerCallbackQuery")!.body.text, a).toContain("Không tìm thấy");
     }
   });
 
-  it("list pagination, keyword filter preservation, done page reopen, and multi-save /t links", async () => {
+  it("list pagination, keyword filter preservation, and multi-save /t links", async () => {
     for (let i = 1; i <= 32; i++) await add(`Việc ${i}`);
     await send("/list");
     expect(kb(lastSend())).toContain("nl:30");
@@ -264,14 +243,9 @@ describe("buttons", () => {
     await send("/list họp");
     expect(kb(lastSend())).toContain("ld:33:0:họp");
 
-    for (let i = 1; i <= 10; i++) await db.markDone(env.DB, i, NOW + i);
-    await cb("nd:8");
-    await cb("rl:2:8");
-    expect(kb(lastEdit())).toContain("nd:0");
-
     await db.addPending(env.DB, { kind: "tasks", skip: [], items: [
-      { title: "X1", due: null, note: null, label: null, priority: 0, repeat: null },
-      { title: "X2", due: null, note: null, label: null, priority: 0, repeat: null },
+      { title: "X1", due: null, note: null, label: null, repeat: null },
+      { title: "X2", due: null, note: null, label: null, repeat: null },
     ] }, NOW);
     await cb("ok:1");
     expect(lastEdit().text).toContain("/t34");

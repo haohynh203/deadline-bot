@@ -25,19 +25,20 @@ it("morning summary counts tasks without a due date in one line, and they are ne
 it("/today and /week cope with tasks that have no due date", async () => {
   await db.addDeadline(env.DB, "Gọi khách", SEVEN, null);
   await db.addDeadline(env.DB, "Nộp", SEVEN, SEVEN + 6 * H);
-  await send("/today"); await send("/week"); await send("/free 1");
+  await send("/today"); await send("/week");
   const texts = sent().map((b) => b.text as string);
-  expect(texts).toHaveLength(3);
+  expect(texts).toHaveLength(2);
   expect(texts[0]).toContain("Nộp");
+  expect(texts[1]).toContain("Gọi khách");
 });
 
-it("/editdl gives an undated task its first due date, and the 80% clock starts then", async () => {
+it("/editdl gives an undated task its first due date, and keeps created_at", async () => {
   await db.addDeadline(env.DB, "Gọi khách", SEVEN - 9 * DAY, null);
   reply = gem({ title: "Gọi khách", due: "2026-12-05T17:00:00+07:00", ask: null });
   await send("/editdl 1 hạn thứ 7 5h chiều");
   const r = (await db.getById(env.DB, 1))!;
   expect(r.due_at).toBe(Date.UTC(2026, 11, 5, 10, 0));
-  expect(r.created_at).toBe(SEVEN); // measured from now, not from 9 days ago
+  expect(r.created_at).toBe(SEVEN - 9 * DAY);
   expect(r.warned).toBe(0);
 });
 
@@ -52,10 +53,9 @@ it("/list keyword is escaped in the header", async () => {
   expect(sent()[0].text).toContain("&lt;b&gt;&amp;");
 });
 
-it("a task finished before the upgrade (no done_at) still shows in the done tab", async () => {
-  const id = await db.addDeadline(env.DB, "Rất cũ", SEVEN - 30 * DAY, null);
+it("a task finished before the upgrade (no done_at) still shows in /week", async () => {
+  const id = await db.addDeadline(env.DB, "Rất cũ", SEVEN, null);
   await env.DB.prepare("UPDATE deadlines SET done = 1 WHERE id = ?").bind(id).run();
-  await send("/done");
+  await send("/week");
   expect(sent()[0].text).toContain("Rất cũ");
-  expect(sent()[0].text).toContain("không rõ ngày");
 });

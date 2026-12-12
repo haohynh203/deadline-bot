@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { expand, overlaps, weekStart, dayStart, freeSlots, type EventRow } from "../src/events";
+import { expand, overlaps, weekStart, dayStart, type EventRow } from "../src/events";
 import { vnToUtc, VN_OFFSET } from "../src/time";
 
 const t = (d: number, mo: number, h = 0, mi = 0) => vnToUtc(2026, mo, d, h, mi)!;
@@ -44,6 +44,11 @@ describe("expand", () => {
     const e = ev({ start_at: t(10, 12, 8), end_at: null, rrule: "daily" });
     expect(expand([e], t(1, 12), t(11, 12), new Set())).toHaveLength(1);
   });
+  it("monthly recurrence clamps to month end", () => {
+    const e = ev({ start_at: vnToUtc(2026, 1, 31, 9, 0)!, end_at: null, rrule: "monthly" });
+    const o = expand([e], vnToUtc(2026, 2, 1, 0, 0)!, vnToUtc(2026, 3, 1, 0, 0)!, new Set());
+    expect(o.map((x) => x.start)).toEqual([vnToUtc(2026, 2, 28, 9, 0)!]);
+  });
 });
 
 describe("overlaps", () => {
@@ -61,20 +66,5 @@ describe("week/day", () => {
     expect(weekStart(t(29, 11, 23))).toBe(t(23, 11));
     expect(weekStart(t(30, 11, 0))).toBe(t(30, 11));
     expect(dayStart(t(29, 11, 6))).toBe(t(29, 11));
-  });
-});
-
-describe("freeSlots", () => {
-  it("day with 18–22 event", () => {
-    const occs = expand([ev({})], t(29, 11), t(30, 11), new Set());
-    expect(freeSlots(occs, t(29, 11), t(30, 11), 0)).toEqual([{ start: t(29, 11, 8), end: t(29, 11, 18) }]);
-    expect(freeSlots(occs, t(29, 11), t(30, 11), 11 * H)).toEqual([]);
-  });
-  it("all-day event blocks the day", () => {
-    const occs = expand([ev({ start_at: t(29, 11), end_at: t(30, 11), all_day: 1 })], t(29, 11), t(30, 11), new Set());
-    expect(freeSlots(occs, t(29, 11), t(30, 11), 0)).toEqual([]);
-  });
-  it("free slots clip to now", () => {
-    expect(freeSlots([], t(29, 11, 10, 15), t(30, 11), 0)).toEqual([{ start: t(29, 11, 10, 15), end: t(29, 11, 22) }]);
   });
 });

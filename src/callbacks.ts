@@ -4,11 +4,11 @@ import * as tg from "./telegram";
 import { savedLine, shortLabel, escapeHtml, eventFull, titleHtml, clip, type Keyboard } from "./format";
 import { renderDraft } from "./taskview";
 import { weekStart, dayStart } from "./events";
-import { formatVN, DAY } from "./time";
+import { formatVN, HOUR, DAY } from "./time";
 import type { Item, EventDraft } from "./gemini";
 
 type Draft = { kind?: string; items: Item[]; skip: number[]; heard?: string };
-import { draftOcc, editKeyboard, undoKeyboard, restoreKeyboard, listView, summaryView, doneView, trashView, todayView, weekView, detailView } from "./views";
+import { draftOcc, editKeyboard, undoKeyboard, listView, summaryView, todayView, weekView, reportView, detailView } from "./views";
 
 async function handleEventCallback(env: Env, q: any, action: string, parts: string[], now: number) {
   const msgId: number = q.message.message_id;
@@ -37,8 +37,7 @@ async function handleEventCallback(env: Env, q: any, action: string, parts: stri
       const occ = Number(parts[1]);
       if (e.rrule) await db.addException(env.DB, id, occ);
       else await db.removeEvent(env.DB, id);
-      const w = await weekView(env, weekStart(occ), now);
-      await tg.editMessage(env, msgId, w.text, w.keyboard);
+      await tg.editMessage(env, msgId, `🗑 Đã bỏ lần lặp ${formatVN(occ)} của <b>${escapeHtml(e.title)}</b>`);
       return tg.answerCallback(env, q.id, `🗑 Đã xoá ${e.title}`);
     }
     case "wk": {
@@ -61,19 +60,11 @@ async function dismiss(env: Env, msgId: number, fallback: string) {
 async function snoozeOneDay(env: Env, d: db.Deadline, now: number): Promise<number | null> {
   if (d.due_at === null) return null;
   const next = d.due_at + DAY > now ? d.due_at + DAY : now + DAY;
-  await db.snooze(env.DB, d.id, next, now);
+  await db.snooze(env.DB, d.id, next);
   return next;
 }
 
 const doneToast = (id: number, next: { due: number } | null) => `👍 Đã xong #${id}${next ? ` · 🔁 lần tới ${formatVN(next.due)}` : ""}`;
-
-/** Moves every overdue task to tomorrow, keeping its time of day; each gets a fresh 80% window. */
-async function moveOverdueToTomorrow(env: Env, now: number): Promise<number> {
-  const tomorrow = dayStart(now) + DAY;
-  const tasks = (await db.listOverdue(env.DB, now)).slice(0, 30);
-  for (const d of tasks) await db.snooze(env.DB, d.id, tomorrow + (d.due_at! - dayStart(d.due_at!)), now);
-  return tasks.length;
-}
 
 async function handleDraftCallback(env: Env, q: any, action: string, raw: string, more: string[], now: number) {
   const msgId: number = q.message.message_id;
@@ -109,7 +100,7 @@ async function handleDraftCallback(env: Env, q: any, action: string, raw: string
     return tg.answerCallback(env, q.id);
   }
   const ids: number[] = [];
-  for (const i of items) ids.push(await db.addDeadline(env.DB, i.title, now, i.due, { note: i.note, label: i.label, priority: i.priority, repeat: i.repeat }));
+  for (const i of items) ids.push(await db.addDeadline(env.DB, i.title, now, i.due, { note: i.note, label: i.label, repeat: i.repeat }));
   const lines = items.map((i, k) => savedLine(ids[k], i.title, i.due)).join("\n");
   await tg.editMessage(env, msgId, clip(items.length > 1 ? `✅ <b>Đã lưu ${items.length} việc</b>\n\n${lines}` : lines), items.length > 1 ? undoKeyboard(ids) : editKeyboard("t", ids[0]));
   return tg.answerCallback(env, q.id);
@@ -131,7 +122,18 @@ export async function handleCallback(env: Env, q: any, now: number) {
   }
 
   if (action === "nv") {
-    const v = raw === "today" ? await todayView(env, now) : raw === "week" ? await weekView(env, weekStart(now), now) : raw === "done" ? await doneView(env, now) : await listView(env, now);
+    const ws = weekStart(now);
+    const v = raw === "today" ? await todayView(env, now)
+      : raw === "week" ? await weekView(env, ws, now)
+      : raw === "report" ? await reportView(env, ws, ws + 7 * DAY, now, true)
+      : await listView(env, now);
+    await tg.editMessage(env, msgId, v.text, v.keyboard);
+    return tg.answerCallback(env, q.id);
+  }
+
+  if (action === "rp") { // weekly report navigation
+    const ws = weekStart(Number(raw) || now);
+    const v = await reportView(env, ws, ws + 7 * DAY, now, true);
     await tg.editMessage(env, msgId, v.text, v.keyboard);
     return tg.answerCallback(env, q.id);
   }
@@ -142,31 +144,10 @@ export async function handleCallback(env: Env, q: any, now: number) {
     return tg.answerCallback(env, q.id);
   }
 
-  if (action === "nd") { // page of the done tab
-    const v = await doneView(env, now, Math.max(0, Number(raw) || 0));
-    await tg.editMessage(env, msgId, v.text, v.keyboard);
-    return tg.answerCallback(env, q.id);
-  }
-
   if (action === "un") {
-    for (const id of raw.split(",").map(Number)) await db.discard(env.DB, id);
+    for (const id of raw.split(",").map(Number)) await db.remove(env.DB, id);
     await tg.editMessage(env, msgId, "↩️ Đã hoàn tác");
     return tg.answerCallback(env, q.id);
-  }
-
-  if (action === "rs" || action === "rt") { // restore from the trash: after a delete (rs, comma list) or from the trash list (rt)
-    const n = await db.restore(env.DB, raw.split(",").map(Number));
-    if (!n) return tg.answerCallback(env, q.id, "Không còn trong thùng rác");
-    if (action === "rt") { const v = await trashView(env, now); await tg.editMessage(env, msgId, v.text, v.keyboard); }
-    else await tg.editMessage(env, msgId, `↩️ Đã khôi phục ${n} việc`, backToList);
-    return tg.answerCallback(env, q.id, `↩️ Đã khôi phục ${n} việc`);
-  }
-
-  if (action === "od") { // evening summary: move overdue tasks to tomorrow
-    const n = await moveOverdueToTomorrow(env, now);
-    if (!n) return tg.answerCallback(env, q.id, "Không có việc quá hạn nào");
-    await tg.editMessage(env, msgId, `⏳ Đã dời ${n} việc quá hạn sang ngày mai`, backToList);
-    return tg.answerCallback(env, q.id, `⏳ Đã dời ${n} việc sang mai`);
   }
 
   const id = Number(raw);
@@ -191,22 +172,25 @@ export async function handleCallback(env: Env, q: any, now: number) {
       await tg.editMessage(env, msgId, v.text, v.keyboard);
       return tg.answerCallback(env, q.id, doneToast(id, r.next));
     }
-    case "rl": { // ↩️ in the done tab: reopen, refresh the same page
-      await db.reopen(env.DB, id);
-      const v = await doneView(env, now, Math.max(0, Number(more[0]) || 0));
-      await tg.editMessage(env, msgId, v.text, v.keyboard);
-      return tg.answerCallback(env, q.id, `↩️ Đã mở lại #${id}`);
-    }
     case "dt": return showDetail();
     case "st": await db.setDoing(env.DB, id, !d.doing); return showDetail();
     case "dd": return showDetail(doneToast(id, (await db.completeTask(env.DB, id, now)).next));
-    case "pr": await db.togglePriority(env.DB, id); return showDetail();
     case "ro": await db.reopen(env.DB, id); return showDetail(`↩️ Đã mở lại #${id}`);
     case "sd": return (await snoozeOneDay(env, d, now)) === null ? tg.answerCallback(env, q.id, "Việc này chưa có hạn") : showDetail("⏳ Đã dời 1 ngày");
-    case "wd": { // from a warning / overdue question: the message is no longer needed, so remove it
+    case "nt":
+      await tg.send(env, `Ghi chú việc #${id}: <b>${titleHtml(d.title)}</b>\n<i>Trả lời tin nhắn này để thêm ghi chú (hoặc gõ "-" để xoá ghi chú)</i>`, { force_reply: true, selective: true });
+      return tg.answerCallback(env, q.id);
+    case "wd": { // from a reminder: the message is no longer needed, so remove it
       const r = await db.completeTask(env.DB, id, now);
       await dismiss(env, msgId, `👍 Đã xong ${name}${r.next ? `\n🔁 Lần tới: ${formatVN(r.next.due)}` : ""}`);
       return tg.answerCallback(env, q.id, doneToast(id, r.next));
+    }
+    case "sh": {
+      if (d.due_at === null) return tg.answerCallback(env, q.id, "Việc này chưa có hạn");
+      const next = d.due_at + HOUR > now ? d.due_at + HOUR : now + HOUR;
+      await db.snooze(env.DB, d.id, next);
+      await dismiss(env, msgId, `⏰ Đã dời ${name} sang ${formatVN(next)}`);
+      return tg.answerCallback(env, q.id, `⏰ Đã dời #${id} sang ${formatVN(next)}`);
     }
     case "sn": {
       const next = await snoozeOneDay(env, d, now);
@@ -215,8 +199,8 @@ export async function handleCallback(env: Env, q: any, now: number) {
       return tg.answerCallback(env, q.id, `⏳ Đã dời #${id} sang ${formatVN(next)}`);
     }
     case "rm":
-      await db.remove(env.DB, id, now);
-      await tg.editMessage(env, msgId, `🗑 Đã xoá ${name}`, restoreKeyboard([id]));
+      await db.remove(env.DB, id);
+      await tg.editMessage(env, msgId, `🗑 Đã xoá ${name}`, backToList);
       return tg.answerCallback(env, q.id);
   }
   return tg.answerCallback(env, q.id);

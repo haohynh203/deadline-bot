@@ -23,73 +23,22 @@ const add = (title: string, due: number | null = null, extra = {}) => db.addDead
 const count = async (t: string) => ((await env.DB.prepare(`SELECT COUNT(*) c FROM ${t}`).first()) as any).c;
 const toast = () => [...tg].reverse().find((c) => c.method === "answerCallbackQuery")!.body.text as string;
 
-describe("trash", () => {
-  it("/del moves to the trash with a restore button; restore brings it back", async () => {
-    await add("A"); await add("B");
-    await send("/del 1 2");
-    expect(await row(1)).toBeNull();
-    expect(kb(lastSend())).toEqual(["rs:1,2"]);
-    await cb("rs:1,2");
-    expect((await row(1))!.title).toBe("A");
-    expect(lastEdit().text).toContain("khôi phục");
-  });
-
-  it("the 🗑 button on a card also offers restore, and restoring twice is harmless", async () => {
-    await add("A");
-    await cb("rm:1");
-    expect(kb(lastEdit())).toContain("rs:1");
-    await cb("rs:1"); await cb("rs:1");
-    expect(toast()).toContain("Không còn");
-    expect(await row(1)).not.toBeNull();
-  });
-
-  it("/trash lists deleted tasks; ↩️ there restores and refreshes the list; old trash is gone", async () => {
-    await add("Lỡ tay"); await add("Quá cũ");
-    await db.remove(env.DB, 1, NOW - H); await db.remove(env.DB, 2, NOW - 9 * DAY);
-    await send("/trash");
-    expect(lastSend().text).toContain("Lỡ tay");
-    expect(lastSend().text).not.toContain("Quá cũ");
-    await cb("rt:1");
-    expect(await row(1)).not.toBeNull();
-    expect(lastEdit().text).toContain("trống");
-  });
-
-  it("undo right after saving really deletes (nothing lands in the trash)", async () => {
-    await send("/todo A");
-    await cb("un:1");
-    expect(await db.listTrash(env.DB, 0)).toHaveLength(0);
-    expect(await row(1)).toBeNull();
-  });
-
-  it("cron empties trash older than 7 days", async () => {
-    await add("old"); await db.remove(env.DB, 1, NOW - 8 * DAY);
-    await runCron(env, NOW);
-    expect(((await env.DB.prepare("SELECT COUNT(*) c FROM deadlines").first()) as any).c).toBe(0);
-  });
-});
-
-describe("priority", () => {
-  it("/hot toggles, the card button toggles, and unknown ids are reported", async () => {
-    await add("A", NOW + DAY);
-    await send("/hot 1");
-    expect((await row(1))!.priority).toBe(1);
-    expect(lastSend().text).toContain("🔥");
-    await cb("pr:1");
-    expect((await row(1))!.priority).toBe(0);
-    expect(lastEdit().text).toContain("A");
-    await send("/hot 99");
-    expect(lastSend().text).toContain("Không tìm thấy");
-  });
-
-  it("today's view keeps deadlines in time order even when a later one is a priority", async () => {
-    const day = Date.UTC(2026, 11, 3, 17, 0); // 00:00 VN of 04/12 is 17:00 UTC; use 03/12 times
-    void day;
-    await add("sau", Date.UTC(2026, 11, 3, 10, 0), { priority: 1 }); // 17:00 VN, priority
-    await add("truoc", Date.UTC(2026, 11, 3, 5, 0));                  // 12:00 VN
-    await send("/today");
-    const t = lastSend().text as string;
-    expect(t.indexOf("truoc")).toBeGreaterThan(-1);
-    expect(t.indexOf("truoc")).toBeLessThan(t.indexOf("sau"));
+describe("weekly tracking & report", () => {
+  const sunday8pm = Date.UTC(2026, 11, 6, 13, 0); // Sun 06/12 20:00 VN
+  it("Sunday 20:00 VN sends weekly report once, with tap-to-copy <pre> block", async () => {
+    const a = await db.addDeadline(env.DB, "A", Date.UTC(2026, 11, 1), Date.UTC(2026, 11, 5), { note: "xong phần API" });
+    await db.markDone(env.DB, a, Date.UTC(2026, 11, 4));
+    await db.addDeadline(env.DB, "B", Date.UTC(2026, 11, 2), null);
+    await runCron(env, sunday8pm);
+    const w = sentTexts().find((t) => t.includes("BÁO CÁO CÔNG VIỆC"))!;
+    expect(w).toContain("Đã hoàn thành (1)");
+    expect(w).toContain("xong phần API");
+    expect(w).toContain("Đang thực hiện (1)");
+    tg.length = 0;
+    await runCron(env, sunday8pm + 60_000);
+    expect(sentTexts().filter((t) => t.includes("BÁO CÁO CÔNG VIỆC"))).toHaveLength(0);
+    await runCron(env, Date.UTC(2026, 11, 5, 13, 0)); // Saturday 20:00
+    expect(sentTexts().filter((t) => t.includes("BÁO CÁO CÔNG VIỆC"))).toHaveLength(0);
   });
 });
 
@@ -106,97 +55,19 @@ describe("repeating tasks", () => {
     expect(await row(4)).not.toBeNull();
   });
 
-  it("reopening from the done tab removes the auto-created copy", async () => {
+  it("reopening from the card removes the auto-created copy", async () => {
     await add("R", NOW + 2 * H, { repeat: "daily" });
     await send("/done 1");
-    await cb("rl:1");
+    await cb("ro:1");
     expect(await row(2)).toBeNull();
     expect((await row(1))!.done).toBe(0);
   });
 
-  it("/dl keeps priority and repeat from the extraction", async () => {
-    reply = gem({ items: [{ title: "Nộp báo cáo", due: "2026-12-04T17:00:00+07:00", urgent: true, repeat: "weekly:5" }] });
-    await send("/dl gấp, mỗi thứ 6 nộp báo cáo 5h chiều");
+  it("/dl keeps repeat from the extraction", async () => {
+    reply = gem({ items: [{ title: "Nộp báo cáo", due: "2026-12-04T17:00:00+07:00", repeat: "weekly:5" }] });
+    await send("/dl mỗi thứ 6 nộp báo cáo 5h chiều");
     await cb("ok:1");
-    expect(await row(1)).toMatchObject({ priority: 1, repeat: "weekly:5" });
-  });
-});
-
-describe("overdue question", () => {
-  it("asks once, shortly after the due time, with done/snooze buttons", async () => {
-    await add("Nộp", NOW - 10 * 60_000);
-    await runCron(env, NOW);
-    const q = sentTexts().filter((t) => t.includes("quá hạn"));
-    expect(q).toHaveLength(1);
-    const asked = tg.filter((c) => c.method === "sendMessage" && String(c.body.text).includes("quá hạn"))[0].body;
-    expect(kb(asked)).toEqual(["wd:1", "sn:1"]);
-    tg.length = 0;
-    await runCron(env, NOW + 60_000);
-    expect(sentTexts().filter((t) => t.includes("quá hạn"))).toHaveLength(0);
-  });
-
-  it("does not dig up old overdue tasks, and retries if Telegram failed", async () => {
-    await add("cũ", NOW - 3 * DAY);
-    await runCron(env, NOW);
-    expect(sentTexts().filter((t) => t.includes("Đã quá hạn"))).toHaveLength(0);
-
-    await add("mới", NOW - H);
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("down", { status: 502 })));
-    await runCron(env, NOW);
-    tg = mockFetch().tg;
-    await runCron(env, NOW + 60_000);
-    expect(sentTexts().some((t) => t.includes("Đã quá hạn") && t.includes("mới"))).toBe(true);
-  });
-});
-
-describe("evening summary (21:00 VN)", () => {
-  const nine = Date.UTC(2026, 11, 3, 14, 0); // 21:00 VN
-  it("lists done today, overdue and tomorrow; sent once a day; moving overdue to tomorrow keeps the time of day", async () => {
-    const doneId = await add("Xong A"); await db.markDone(env.DB, doneId, nine - 2 * H);
-    await add("Trễ B", Date.UTC(2026, 11, 3, 2, 30)); // 09:30 VN today, overdue
-    await add("Mai C", Date.UTC(2026, 11, 4, 3, 0));  // tomorrow 10:00 VN
-    await db.setOverdueAsked(env.DB, 2);
-    await runCron(env, nine);
-    const evening = tg.find((c) => c.method === "sendMessage" && String(c.body.text).includes("Tổng kết"))!.body;
-    expect(evening.text).toContain("Xong A");
-    expect(evening.text).toContain("Trễ B");
-    expect(evening.text).toContain("Mai C");
-    expect(kb(evening)).toEqual(["od:0"]);
-    tg.length = 0;
-    await runCron(env, nine + 60_000);
-    expect(sentTexts().filter((t) => t.includes("Tổng kết"))).toHaveLength(0);
-
-    await cb("od:0");
-    expect((await row(2))!.due_at).toBe(Date.UTC(2026, 11, 4, 2, 30)); // 09:30 VN tomorrow
-    expect(toast()).toContain("1");
-    await cb("od:0");
-    expect(toast()).toContain("Không có");
-  });
-
-  it("stays quiet when there is nothing to report, and not before 21:00", async () => {
-    await runCron(env, nine);
-    expect(sentTexts().filter((t) => t.includes("Tổng kết"))).toHaveLength(0);
-    const id = await add("Xong"); await db.markDone(env.DB, id, NOW);
-    await runCron(env, Date.UTC(2026, 11, 3, 13, 59)); // 20:59 VN
-    expect(sentTexts().filter((t) => t.includes("Tổng kết"))).toHaveLength(0);
-  });
-});
-
-describe("weekly stats (Sunday 20:00 VN)", () => {
-  const sunday8pm = Date.UTC(2026, 11, 6, 13, 0); // Sun 06/12 20:00 VN
-  it("sent once, only on Sunday evening, with the week's numbers", async () => {
-    const a = await db.addDeadline(env.DB, "A", Date.UTC(2026, 11, 1), Date.UTC(2026, 11, 5), {}); await db.markDone(env.DB, a, Date.UTC(2026, 11, 4));
-    await db.addDeadline(env.DB, "B", Date.UTC(2026, 11, 2), null);
-    await runCron(env, sunday8pm);
-    const w = sentTexts().find((t) => t.includes("Tuần này"))!;
-    expect(w).toContain("Xong: 1");
-    expect(w).toContain("1/1");
-    expect(w).toContain("Thêm mới: 2");
-    tg.length = 0;
-    await runCron(env, sunday8pm + 60_000);
-    expect(sentTexts().filter((t) => t.includes("Tuần này"))).toHaveLength(0);
-    await runCron(env, Date.UTC(2026, 11, 5, 13, 0)); // Saturday 20:00
-    expect(sentTexts().filter((t) => t.includes("Tuần này"))).toHaveLength(0);
+    expect(await row(1)).toMatchObject({ repeat: "weekly:5" });
   });
 });
 
@@ -240,14 +111,12 @@ describe("voice notes", () => {
 });
 
 describe("Telegram limits", () => {
-  it("the restore button never exceeds Telegram's 64-byte callback limit, however many tasks were deleted", async () => {
+  it("long /del confirmation stays under 4096", async () => {
     for (let i = 0; i < 20; i++) await add(`T${i}`);
-    await env.DB.prepare("UPDATE deadlines SET id = id + 90000").run();
-    const ids = Array.from({ length: 20 }, (_, i) => 90001 + i);
+    const ids = Array.from({ length: 20 }, (_, i) => i + 1);
     await send(`/del ${ids.join(" ")}`);
-    const data = lastSend().reply_markup.inline_keyboard[0][0].callback_data as string;
-    expect(new TextEncoder().encode(data).length).toBeLessThanOrEqual(64);
-    expect(lastSend().text).toContain("#90001");
+    expect(lastSend().text).toContain("#1");
+    expect(lastSend().text.length).toBeLessThan(4096);
   });
 });
 
@@ -265,7 +134,7 @@ describe("/report", () => {
     expect(t).toContain("Gửi báo giá");
     expect(t).toContain("họp 25/11");
     expect(t).not.toContain("Việc tuần trước");
-    expect(t).toContain("Đang làm");
+    expect(t).toContain("Đang thực hiện");
     expect(t).toContain("Đang soạn");
   });
   it("covers last week and the month; says so when nothing was finished", async () => {
@@ -307,11 +176,10 @@ describe("Sửa (edit by replying)", () => {
     expect(kb(lastSend())).toEqual(["ed:t:1"]);
   });
 
-  it("replying 'xoá' moves the task to the trash, with a restore button", async () => {
+  it("replying 'xoá' deletes the task", async () => {
     await add("Gửi báo giá", NOW + DAY);
     await replyTo("xoá", "Sửa việc #1: Gửi báo giá");
     expect(await row(1)).toBeNull();
-    expect(kb(lastSend())).toEqual(["rs:1"]);
   });
 
   it("works for calendar events too", async () => {
@@ -402,5 +270,53 @@ describe("regression fixes", () => {
     reply = gem({ items: [{ title: "Xem ảnh", due: null }] });
     await worker.fetch(req({ update_id: 4, message: { message_id: 9, chat: { id: 42, type: "private" }, caption: "nhớ xem ảnh này" } }), env);
     expect(lastSend().text).toContain("Xem ảnh");
+  });
+
+  it("sh:<id> snoozes task by 1 hour and resets warned", async () => {
+    const id = await add("Gọi khách", NOW);
+    await db.setWarned(env.DB, id);
+    await cb(`sh:${id}`);
+    const d = (await row(id))!;
+    expect(d.due_at).toBe(NOW + H);
+    expect(d.warned).toBe(0);
+  });
+
+  it("/report filters by keyword with | and /find searches open + done tasks", async () => {
+    const a = await add("Viết API", NOW + DAY, { label: "dự án X" });
+    const b = await add("Mua cà phê", NOW + DAY);
+    await db.markDone(env.DB, a, NOW - H);
+    await db.markDone(env.DB, b, NOW - H);
+    const c = await add("Test API", NOW + DAY, { label: "dự án X" });
+
+    await send("/report | dự án X");
+    const rep = lastSend().text as string;
+    expect(rep).toContain("Viết API");
+    expect(rep).toContain("Test API");
+    expect(rep).not.toContain("Mua cà phê");
+
+    await send("/find API");
+    const found = lastSend().text as string;
+    expect(found).toContain("Viết API");
+    expect(found).toContain("Test API");
+    expect(found).toContain(`/t${a}`);
+    expect(found).toContain(`/t${c}`);
+    expect(found).not.toContain("Mua cà phê");
+  });
+
+  it("nt:<id> prompts for note reply and saves/deletes note; unknown cmd replies only in private", async () => {
+    const id = await add("Việc A", NOW + DAY);
+    await cb(`nt:${id}`);
+    expect(lastSend().text).toContain(`Ghi chú việc #${id}`);
+    const replyNote = (text: string) => worker.fetch(req({ update_id: 4, message: { message_id: 9, chat: { id: 42, type: "private" }, text, reply_to_message: { message_id: 8, from: { is_bot: true }, text: `Ghi chú việc #${id}: Việc A` } } }), env);
+    await replyNote("gọi anh Nam");
+    expect((await row(id))!.note).toBe("gọi anh Nam");
+    await replyNote("-");
+    expect((await row(id))!.note).toBeNull();
+
+    tg.length = 0;
+    await worker.fetch(req({ update_id: 5, message: { message_id: 10, chat: { id: 42, type: "group" }, text: "/unknown" } }), env);
+    expect(tg).toHaveLength(0);
+    await worker.fetch(req({ update_id: 6, message: { message_id: 11, chat: { id: 42, type: "private" }, text: "/unknown" } }), env);
+    expect(lastSend().text).toContain("Không rõ lệnh");
   });
 });

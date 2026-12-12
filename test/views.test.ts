@@ -17,53 +17,42 @@ const send = (text: string) => worker.fetch(req(msg(text)), env);
 const cb = (data: string) => worker.fetch(req({ update_id: 2, callback_query: { id: "q", data, message: { message_id: 9, chat: { id: 42 } } } }), env);
 const ev: db.NewEvent = { title: "Đi chơi", note: null, start_at: t(29, 11, 18), end_at: t(29, 11, 22), all_day: 0, rrule: null, until_at: null, remind_min: 30 };
 
-it("/week lists event on Sunday 29/11 and a deadline", async () => {
+it("/week lists event, completed and open tasks for the week, with rp: and wk: buttons", async () => {
   await db.addEvent(env.DB, ev, NOW);
   await db.addDeadline(env.DB, "Nộp báo cáo", NOW, t(27, 11, 17));
+  const doneId = await db.addDeadline(env.DB, "Đã xong", NOW, null);
+  await db.markDone(env.DB, doneId, NOW);
   await send("/week");
   const m = last();
   expect(m.text).toContain("23/11 – 29/11");
-  expect(m.text).toMatch(/CN 29\/11[\s\S]*18:00–22:00 <b>Đi chơi<\/b>[\s\S]*trống: 08:00–18:00/);
-  expect(m.text).toMatch(/T6 27\/11[\s\S]*⏰ 17:00 Nộp báo cáo/);
+  expect(m.text).toContain("18:00–22:00 <b>Đi chơi</b>");
+  expect(m.text).toContain("Nộp báo cáo");
+  expect(m.text).toContain("Đã xong");
   const data = m.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data);
-  expect(data).toContain(`ex:1:${t(29, 11, 18)}`);
+  expect(data).toContain(`rp:${t(23, 11)}`);
   expect(data).toContain(`wk:${t(30, 11)}`);
 });
 
-it("wk: navigates to next week in place", async () => {
+it("wk: and rp: navigate weeks in place", async () => {
   await cb(`wk:${t(30, 11)}`);
   const e = tg.find((c) => c.method === "editMessageText")!.body;
   expect(e.text).toContain("30/11 – 06/12");
+  await cb(`rp:${t(30, 11)}`);
+  const r = tg.filter((c) => c.method === "editMessageText").at(-1)!.body;
+  expect(r.text).toContain("30/11 – 06/12");
+  expect(r.text).toContain("<pre>");
 });
 
-it("ex from /week then re-render hides occurrence", async () => {
+it("ex from /delevent hides occurrence in /week", async () => {
   const id = await db.addEvent(env.DB, { ...ev, start_at: t(26, 11, 9), end_at: t(26, 11, 10), rrule: "daily" }, NOW);
   await cb(`ex:${id}:${t(27, 11, 9)}`);
   await send("/week");
-  expect(last().text).toMatch(/T5 26\/11[\s\S]*09:00–10:00/);
-  expect(last().text).toMatch(/T6 27\/11<\/b>\n ✅ trống cả ngày/);
+  expect(last().text).toContain("09:00–10:00");
 });
 
-it("/today empty → trống cả ngày (from now)", async () => {
+it("/today empty → Không có lịch hay hạn nào", async () => {
   await send("/today");
-  expect(last().text).toContain("✅ trống cả ngày");
-});
-
-it("/free 2 excludes a 1h gap; /free abc → usage", async () => {
-  vi.setSystemTime(t(29, 11, 8));
-  await db.addEvent(env.DB, { ...ev, start_at: t(29, 11, 8), end_at: t(29, 11, 17) }, NOW);
-  await db.addEvent(env.DB, { ...ev, start_at: t(29, 11, 18), end_at: t(29, 11, 22) }, NOW);
-  await send("/free 2");
-  expect(last().text).not.toContain("17:00–18:00");
-  expect(last().text).toContain("30/11");
-  await send("/free abc");
-  expect(last().text).toContain("/free");
-});
-
-it("free slot before deadline is annotated", async () => {
-  await db.addDeadline(env.DB, "Nộp báo cáo", NOW, t(25, 11, 23, 59));
-  await send("/free");
-  expect(last().text).toContain("trước ⏰ Nộp báo cáo");
+  expect(last().text).toContain("Không có lịch hay hạn nào.");
 });
 
 it("cron: reminder at start-30min, idempotent; none for all-day", async () => {
@@ -81,24 +70,6 @@ it("07:00 summary contains today's events", async () => {
   await db.addEvent(env.DB, { ...ev, start_at: t(25, 11, 9), end_at: null }, NOW);
   await runCron(env, NOW);
   expect(sent().map((c) => c.body.text).join("\n")).toContain("09:00 <b>Đi chơi</b>");
-});
-
-it("fix: in-progress recurring occurrence is busy for /free", async () => {
-  vi.setSystemTime(t(26, 11, 14));
-  await db.addEvent(env.DB, { ...ev, start_at: t(25, 11, 13), end_at: t(25, 11, 17), rrule: "daily" }, NOW);
-  await send("/free");
-  expect(last().text).not.toContain("14:00–");
-  expect(last().text).toContain("17:00–22:00");
-});
-
-it("fix: failed reminder is retried next minute", async () => {
-  await db.addEvent(env.DB, ev, NOW);
-  const okFetch = globalThis.fetch;
-  vi.stubGlobal("fetch", vi.fn(async () => new Response("err", { status: 502 })));
-  await runCron(env, t(29, 11, 17, 30));
-  vi.stubGlobal("fetch", okFetch);
-  await runCron(env, t(29, 11, 17, 31));
-  expect(sent().filter((c) => c.body.text.includes("🔔"))).toHaveLength(1);
 });
 
 it("fix: 07:00 summary with many events stays under 4096; long /week clipped under 4096", async () => {

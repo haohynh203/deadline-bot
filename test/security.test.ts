@@ -59,7 +59,7 @@ it("/add rejects over-long input", async () => {
 it("an already-stored huge title still produces sendable warning and button replies", async () => {
   const id = await db.addDeadline(env.DB, "<".repeat(4000), NOW - 1000, NOW + 100);
   const { runCron } = await import("../src/cron");
-  await runCron(env, NOW + 90);
+  await runCron(env, NOW + 100);
   for (const a of ["sn", "wd", "rm"]) await worker.fetch(req(cbFrom(`${a}:${id}`, 7)), env);
   const texts = tg.map((c) => c.body.text).filter(Boolean);
   expect(texts.length).toBeGreaterThanOrEqual(4);
@@ -74,6 +74,11 @@ it("POST /setup registers this worker's own address as the webhook, only with th
   expect((await call("wrong")).status).toBe(403);
   expect(tg).toHaveLength(0);
   const r = await call("S");
+  expect(r.status).toBe(200);
   expect(await r.text()).toContain("https://deadline-bot.example.workers.dev/webhook");
   expect(tg[0]).toMatchObject({ method: "setWebhook", body: { url: "https://deadline-bot.example.workers.dev/webhook", secret_token: "S" } });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("err", { status: 500 })));
+  const fail = await call("S");
+  expect(fail.status).toBe(502);
+  expect(await fail.text()).toBe("setWebhook failed");
 });

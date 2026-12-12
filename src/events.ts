@@ -7,9 +7,6 @@ export type EventRow = {
 /** One concrete occurrence; end null = no end given. */
 export type Occurrence = { ev: EventRow; start: number; end: number | null };
 
-export const WINDOW_START_H = 8;
-export const WINDOW_END_H = 22;
-
 /** 00:00 VN of the day containing ms (as UTC ms). */
 export const dayStart = (ms: number) => Math.floor((ms + VN_OFFSET) / DAY) * DAY - VN_OFFSET;
 /** ISO weekday (1=Mon..7=Sun) in VN time. */
@@ -60,20 +57,4 @@ export function expand(evs: EventRow[], from: number, to: number, exceptions: Se
 export function overlaps(occs: Occurrence[], start: number, end: number | null): Occurrence[] {
   const e = end ?? start + HOUR;
   return occs.filter((o) => o.start < e && busyEnd(o) > start);
-}
-
-export function freeSlots(occs: Occurrence[], from: number, to: number, minMs: number): { start: number; end: number }[] {
-  const out: { start: number; end: number }[] = [];
-  for (let d = dayStart(from); d < to; d += DAY) {
-    let cur = Math.max(d + WINDOW_START_H * HOUR, from);
-    const stop = Math.min(d + WINDOW_END_H * HOUR, to);
-    for (const o of occs) {
-      const s = o.start, e = busyEnd(o);
-      if (e <= cur || s >= stop) continue;
-      if (s > cur && s - cur >= minMs) out.push({ start: cur, end: s });
-      cur = Math.max(cur, e);
-    }
-    if (stop > cur && stop - cur >= minMs) out.push({ start: cur, end: stop });
-  }
-  return out.filter((s) => s.end > s.start);
 }

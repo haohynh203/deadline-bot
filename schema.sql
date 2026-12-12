@@ -6,5 +6,4 @@ CREATE TABLE IF NOT EXISTS daily_sent (day INTEGER NOT NULL, part TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS event_reminded (event_id INTEGER NOT NULL, occ_start INTEGER NOT NULL, PRIMARY KEY (event_id, occ_start));
 CREATE INDEX IF NOT EXISTS idx_deadlines_open ON deadlines (due_at) WHERE done = 0 AND deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_deadlines_done ON deadlines (done_at) WHERE done = 1 AND deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS idx_deadlines_trash ON deadlines (deleted_at) WHERE deleted_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_events_start ON events (start_at);

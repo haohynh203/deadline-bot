@@ -18,7 +18,7 @@ export function parseAddArgs(text: string, now: number): { title: string; due: n
   const m = text.trim().match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?(?:\s+(\d{1,2})[:h](\d{2}))?\s+(.+)$/s);
   if (!m) return null;
   const [, d, mo, y, h, mi, title] = m;
-  const hh = h ? +h : 23, mm = mi ? +mi : 59;
+  const hh = h ? +h : 9, mm = mi ? +mi : 0;
   const nowYear = new Date(now + VN_OFFSET).getUTCFullYear();
   let due = vnToUtc(y ? +y : nowYear, +mo, +d, hh, mm);
   if (due === null) return null;
@@ -26,8 +26,6 @@ export function parseAddArgs(text: string, now: number): { title: string; due: n
   if (due === null || !title.trim()) return null;
   return { title: title.trim(), due };
 }
-
-export const warnAt = (created: number, due: number) => created + 0.8 * (due - created);
 
 export function formatVN(ms: number): string {
   const t = new Date(ms + VN_OFFSET);

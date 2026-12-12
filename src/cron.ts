@@ -1,8 +1,8 @@
 import type { Env } from "./env";
 import * as db from "./db";
 import * as tg from "./telegram";
-import { renderWarning, renderReminder } from "./format";
-import { renderOverdue, renderEvening, renderWeekly, TRASH_DAYS } from "./taskview";
+import { renderTaskReminder, renderReminder } from "./format";
+import { renderReport, partitionOpenForPeriod } from "./taskview";
 import { dayStart, weekStart } from "./events";
 import { occurrencesIn, summaryView } from "./views";
 import { vnHourMinute, MINUTE, DAY, VN_OFFSET } from "./time";
@@ -10,12 +10,11 @@ import { MAX_REMIND_MIN } from "./gemini";
 
 const SUMMARY_FROM_H = 7;
 const SUMMARY_UNTIL_H = 12;
-const EVENING_FROM_H = 21;
 const WEEKLY_FROM_H = 20; // Sundays
 
 /** Called every minute. `now` = the cron's scheduled time (UTC ms). Each job fails on its own. */
 export async function runCron(env: Env, now: number): Promise<void> {
-  for (const job of [sendWarnings, sendOverdueQuestions, sendReminders, sendMorningSummary, sendWeekly, sendEvening, cleanUp]) {
+  for (const job of [sendTaskReminders, sendReminders, sendMorningSummary, sendWeekly, cleanUp]) {
     try {
       await job(env, now);
     } catch (e) {
@@ -24,17 +23,20 @@ export async function runCron(env: Env, now: number): Promise<void> {
   }
 }
 
-async function sendWarnings(env: Env, now: number) {
-  for (const d of await db.dueForWarning(env.DB, now)) {
-    // Mark only after a successful send, so a failed send is retried next minute.
-    const w = renderWarning(d, now);
-    if (await tg.send(env, w.text, w.keyboard)) await db.setWarned(env.DB, d.id);
+async function sendTaskReminders(env: Env, now: number) {
+  for (const d of await db.dueForReminder(env.DB, now)) {
+    // Claim first so concurrent crons cannot double-send; release on failure so the next minute retries.
+    if (!(await db.setWarned(env.DB, d.id))) continue;
+    const w = renderTaskReminder(d, now);
+    if (!(await tg.send(env, w.text, w.keyboard))) await db.unwarn(env.DB, d.id);
   }
 }
 
 /** Timed occurrences whose reminder time has come; each sent once. */
 async function sendReminders(env: Env, now: number) {
-  const to = now + MAX_REMIND_MIN * MINUTE + MINUTE;
+  const maxMin = Math.min(await db.maxRemindMin(env.DB), MAX_REMIND_MIN);
+  if (maxMin <= 0) return;
+  const to = now + maxMin * MINUTE + MINUTE;
   const occs = await occurrencesIn(env, now, to);
   for (const o of occs) {
     if (o.ev.all_day || o.ev.remind_min <= 0 || o.start <= now || o.start - o.ev.remind_min * MINUTE > now) continue;
@@ -61,36 +63,17 @@ async function sendMorningSummary(env: Env, now: number) {
   });
 }
 
-/** A task that has just passed its due time is asked about once ("still working on it?"). */
-async function sendOverdueQuestions(env: Env, now: number) {
-  for (const d of await db.overdueToNudge(env.DB, now)) {
-    const v = renderOverdue(d, now);
-    if (await tg.send(env, v.text, v.keyboard)) await db.setOverdueAsked(env.DB, d.id);
-  }
-}
-
-/** 21:00 VN, once a day (caught up until midnight): what got done, what is overdue, what is due tomorrow. Silent if nothing to say. */
-async function sendEvening(env: Env, now: number) {
-  if (vnHourMinute(now).h < EVENING_FROM_H) return;
-  const day = dayStart(now);
-  await once(env, day, "evening", async () => {
-    const tomorrow = (await db.listOpen(env.DB)).filter((d) => d.due_at !== null && d.due_at >= day + DAY && d.due_at < day + 2 * DAY);
-    const e = renderEvening({ done: await db.listDoneBetween(env.DB, day, day + DAY), overdue: await db.listOverdue(env.DB, now), tomorrow }, now);
-    return e ? tg.send(env, e.text, e.keyboard) : true;
-  });
-}
-
-/** Sunday 20:00 VN, once: this week's numbers (Monday until now). */
+/** Sunday 20:00 VN, once: weekly work report ready to copy. */
 async function sendWeekly(env: Env, now: number) {
   const isSunday = new Date(now + VN_OFFSET).getUTCDay() === 0;
   if (!isSunday || vnHourMinute(now).h < WEEKLY_FROM_H) return;
   await once(env, dayStart(now), "weekly", async () => {
-    const from = weekStart(now), to = now + MINUTE;
-    const w = renderWeekly({
-      from, to: now, done: await db.listDoneBetween(env.DB, from, to), created: await db.countCreatedBetween(env.DB, from, to),
-      overdue: (await db.listOverdue(env.DB, now)).length, open: (await db.listOpen(env.DB)).length,
-    }, now);
-    return w ? tg.send(env, w.text) : true;
+    const ws = weekStart(now), to = ws + 7 * DAY;
+    const [done, open] = await Promise.all([db.listDoneBetween(env.DB, ws, to), db.listOpen(env.DB)]);
+    const { inPeriod, carry } = partitionOpenForPeriod(open, ws, to, true);
+    if (!done.length && !inPeriod.length && !carry.length) return true;
+    const r = renderReport({ from: ws, to, done, inPeriod, carry, weekly: true }, now);
+    return tg.send(env, r.text, r.keyboard);
   });
 }
 
@@ -100,5 +83,4 @@ async function cleanUp(env: Env, now: number) {
   await db.purgeReminded(env.DB, now - 7 * DAY);
   await db.purgeExceptions(env.DB, now - 30 * DAY);
   await db.purgeDaily(env.DB, now - 7 * DAY);
-  await db.purgeDeleted(env.DB, now - TRASH_DAYS * DAY);
 }

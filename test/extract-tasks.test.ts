@@ -16,14 +16,14 @@ it("keeps tasks without a due date, with note and the meeting label", async () =
   ] });
   const r: any = await extract(env, "họp xong: ...", NOW);
   expect(r.items).toEqual([
-    { title: "Nộp báo cáo", due: Date.UTC(2026, 11, 5, 10, 0), note: null, label: "họp 03/12", priority: 0, repeat: null },
-    { title: "Gọi khách", due: null, note: "số 0901", label: "họp 03/12", priority: 0, repeat: null },
+    { title: "Nộp báo cáo", due: Date.UTC(2026, 11, 5, 10, 0), note: null, label: "họp 03/12", repeat: null },
+    { title: "Gọi khách", due: null, note: "số 0901", label: "họp 03/12", repeat: null },
   ]);
 });
 
 it("an unparsable due becomes 'no due date' instead of dropping the task", async () => {
   reply = gem({ items: [{ title: "A", due: "tuần sau" }] });
-  expect(((await extract(env, "a", NOW)) as any).items).toEqual([{ title: "A", due: null, note: null, label: null, priority: 0, repeat: null }]);
+  expect(((await extract(env, "a", NOW)) as any).items).toEqual([{ title: "A", due: null, note: null, label: null, repeat: null }]);
 });
 
 it("drops blank titles and caps the number of tasks", async () => {
@@ -50,16 +50,17 @@ it("prompt tells the model not to invent due dates and to handle meeting notes",
   const sys = sent[0].systemInstruction.parts[0].text as string;
   expect(sys).toContain("họp");
   expect(sys).toContain("null");
+  expect(sys).toContain("09:00");
 });
 
-it("urgent wording becomes priority; a repeat rule is kept only when valid and the task has a due date", async () => {
+it("a repeat rule is kept only when valid and the task has a due date", async () => {
   reply = gem({ items: [
-    { title: "A", due: "2026-12-04T17:00:00+07:00", urgent: true, repeat: "weekly:5" },
+    { title: "A", due: "2026-12-04T17:00:00+07:00", repeat: "weekly:5" },
     { title: "B", due: null, repeat: "daily" },
     { title: "C", due: "2026-12-04T17:00:00+07:00", repeat: "every blue moon" },
   ] });
   const r: any = await extract(env, "a", NOW);
-  expect(r.items.map((i: any) => [i.priority, i.repeat])).toEqual([[1, "weekly:5"], [0, null], [0, null]]);
+  expect(r.items.map((i: any) => i.repeat)).toEqual(["weekly:5", null, null]);
 });
 
 it("voice: sends the audio inline, asks for a transcript, returns the tasks and what was heard", async () => {

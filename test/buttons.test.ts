@@ -23,20 +23,20 @@ it("/list has done buttons; tapping one marks done and refreshes the same messag
   await addDeadline(env.DB, "A", NOW, NOW + DAY);
   await addDeadline(env.DB, "B", NOW, NOW + 2 * DAY);
   await worker.fetch(req(msg("/list")), env);
-  expect(buttons(tg[0])).toEqual(["ld:1", "ld:2", "nv:done", "nv:today", "nv:week"]);
+  expect(buttons(tg[0])).toEqual(["ld:1", "ld:2", "nv:week", "nv:today", "nv:report"]);
   tg.length = 0;
   await cb("ld:1");
   expect((await row(1)).done).toBe(1);
   const edit = tg.find((c) => c.method === "editMessageText")!;
   expect(edit.body.message_id).toBe(9);
   expect(edit.body.text).not.toContain("#1 ");
-  expect(buttons(edit)).toEqual(["ld:2", "nv:done", "nv:today", "nv:week"]);
+  expect(buttons(edit)).toEqual(["ld:2", "nv:week", "nv:today", "nv:report"]);
 });
 
-it("warning has just done and snooze buttons", async () => {
+it("task reminder has done and snooze buttons", async () => {
   await addDeadline(env.DB, "A", NOW, NOW + 10 * H);
-  await runCron(env, NOW + 8 * H);
-  expect(buttons(tg[0])).toEqual(["wd:1", "sn:1"]);
+  await runCron(env, NOW + 10 * H);
+  expect(buttons(tg[0])).toEqual(["wd:1", "sh:1", "sn:1"]);
 });
 
 it("warning ✅ marks done", async () => {
@@ -56,10 +56,10 @@ it("snooze pushes due by 1 day and re-arms the warning", async () => {
   expect(r.warned).toBe(0);
 });
 
-it("delete button moves the task to the trash", async () => {
+it("delete button removes the task", async () => {
   await addDeadline(env.DB, "A", NOW, NOW + 10 * H);
   await cb("rm:1");
-  expect((await row(1)).deleted_at).toBe(NOW);
+  expect(await row(1)).toBeNull();
 });
 
 it("/add confirmation has only a Sửa button; an old undo button still deletes", async () => {
@@ -90,7 +90,7 @@ it("snoozing a long-overdue deadline lands in the future", async () => {
 });
 
 it("navigation buttons switch screens in place", async () => {
-  for (const [data, expected] of [["nv:today", "Hôm nay"], ["nv:week", "Tuần"], ["nv:list", "Việc cần làm"]]) {
+  for (const [data, expected] of [["nv:today", "Hôm nay"], ["nv:week", "Tuần"], ["nv:report", "BÁO CÁO"], ["nv:list", "Việc cần làm"]]) {
     tg.length = 0;
     await cb(data);
     expect(tg.find((c) => c.method === "editMessageText")!.body.text).toContain(expected);

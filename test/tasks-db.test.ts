@@ -20,9 +20,9 @@ it("listOpen: dated first by due, undated last", async () => {
   expect((await db.listOpen(env.DB)).map((d) => d.title)).toEqual(["soon", "later", "no-due"]);
 });
 
-it("undated tasks are never due for a warning", async () => {
+it("undated tasks are never due for a reminder", async () => {
   await db.addDeadline(env.DB, "no-due", T0, null);
-  expect(await db.dueForWarning(env.DB, T0 + 100 * DAY)).toHaveLength(0);
+  expect(await db.dueForReminder(env.DB, T0 + 100 * DAY)).toHaveLength(0);
 });
 
 it("doing flag toggles; done clears it and stamps done_at", async () => {
@@ -42,17 +42,13 @@ it("reopen brings a done task back", async () => {
   expect(await db.reopen(env.DB, id)).toBe(false);
 });
 
-it("listDone: newest first, includes tasks finished before done_at existed, and pages", async () => {
-  const legacy = await db.addDeadline(env.DB, "legacy", T0 - 20 * DAY, null);
-  await env.DB.prepare("UPDATE deadlines SET done = 1 WHERE id = ?").bind(legacy).run(); // finished by an older version: no done_at
+it("listDoneBetween includes tasks finished before done_at existed via COALESCE(done_at, created_at)", async () => {
+  const legacy = await db.addDeadline(env.DB, "legacy", T0 - 2 * DAY, null);
+  await env.DB.prepare("UPDATE deadlines SET done = 1 WHERE id = ?").bind(legacy).run();
   const b = await db.addDeadline(env.DB, "first", T0 - 5 * DAY, null);
-  const c = await db.addDeadline(env.DB, "second", T0 - 4 * DAY, null);
-  await db.markDone(env.DB, b, T0 - 2 * DAY);
-  await db.markDone(env.DB, c, T0 - 1 * DAY);
+  await db.markDone(env.DB, b, T0 - 1 * DAY);
   await db.addDeadline(env.DB, "still open", T0, null);
-  expect((await db.listDone(env.DB, 0, 10)).map((d) => d.title)).toEqual(["second", "first", "legacy"]);
-  expect((await db.listDone(env.DB, 0, 2)).map((d) => d.title)).toEqual(["second", "first"]);
-  expect((await db.listDone(env.DB, 2, 2)).map((d) => d.title)).toEqual(["legacy"]);
+  expect((await db.listDoneBetween(env.DB, T0 - 3 * DAY, T0)).map((d) => d.title)).toEqual(["legacy", "first"]);
 });
 
 it("notes append on a new line; null clears", async () => {

@@ -14,7 +14,7 @@ it("groups into overdue / today / week / later", () => {
   expect(order.every((v, i) => v >= 0 && (i === 0 || v > order[i - 1]))).toBe(true);
   expect(text).toContain("còn 13 giờ");
   expect(text).toContain("T7 28/11"); // weekday shown in week group
-  expect(keyboard!.inline_keyboard.map((r) => r.map((b) => b.callback_data))).toEqual([["ld:3", "ld:2", "ld:5", "ld:6"], ["nv:done", "nv:today", "nv:week"]]);
+  expect(keyboard!.inline_keyboard.map((r) => r.map((b) => b.callback_data))).toEqual([["ld:3", "ld:2", "ld:5", "ld:6"], ["nv:week", "nv:today", "nv:report"]]);
   expect(keyboard!.inline_keyboard[0].map((b) => b.text)).toEqual(["✅1", "✅2", "✅3", "✅4"]);
   expect(text).toContain("1. <b>Lab</b>\n   25/11 06:00 · trễ 1 giờ · /t3");
 });
@@ -22,7 +22,7 @@ it("groups into overdue / today / week / later", () => {
 it("empty list still has navigation", () => {
   const r = renderList([], NOW);
   expect(r.text).toContain("Không có việc nào 🎉");
-  expect(r.keyboard!.inline_keyboard.flat().map((b) => b.callback_data)).toEqual(["nv:done", "nv:today", "nv:week"]);
+  expect(r.keyboard!.inline_keyboard.flat().map((b) => b.callback_data)).toEqual(["nv:week", "nv:today", "nv:report"]);
 });
 
 it("escapes HTML in titles", () => {

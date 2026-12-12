@@ -10,22 +10,24 @@ const T0 = Date.UTC(2026, 10, 25, 3, 0); // 10:00 VN
 beforeEach(() => { env = makeEnv(); tg = mockFetch().tg; });
 afterEach(() => vi.unstubAllGlobals());
 
-it("warns once at 80%", async () => {
+it("reminds once at due_at", async () => {
   await addDeadline(env.DB, "A", T0, T0 + 10 * H);
-  await runCron(env, T0 + 7.9 * H);
+  await runCron(env, T0 + 9.9 * H);
   expect(tg).toHaveLength(0);
-  await runCron(env, T0 + 8 * H);
+  await runCron(env, T0 + 10 * H);
   expect(tg).toHaveLength(1);
-  expect(tg[0].body.text).toContain("Sắp hết hạn");
-  await runCron(env, T0 + 9 * H);
+  expect(tg[0].body.text).toContain("Nhắc việc");
+  await runCron(env, T0 + 11 * H);
   expect(tg).toHaveLength(1);
 });
 
-it("already past due on creation → overdue nudge once, not warned", async () => {
+it("already past due on creation → reminds once within 6h, ignores stale", async () => {
   await addDeadline(env.DB, "A", T0, T0 - H);
+  await addDeadline(env.DB, "Stale", T0, T0 - 8 * H);
   await runCron(env, T0 + 60_000);
-  expect(tg.filter((c) => c.body.text.includes("Sắp hết hạn"))).toHaveLength(0);
-  expect(tg.filter((c) => c.body.text.includes("Đã quá hạn"))).toHaveLength(1);
+  const reminders = tg.filter((c) => c.body.text.includes("Nhắc việc"));
+  expect(reminders).toHaveLength(1);
+  expect(reminders[0].body.text).toContain("A");
 });
 
 it("done items not warned", async () => {
@@ -49,7 +51,7 @@ it("summary at 07:00 VN with overdue marked", async () => {
   expect(text).toContain("New");
   expect(text).not.toContain("Later"); // not urgent: only counted
   expect(text).toContain("1 việc khác");
-  expect(text).toContain("trống cả ngày"); // today's schedule is in the same message
+  expect(text).toContain("⏰ 12:00 New"); // today's schedule is in the same message
   expect(tg.filter((c) => c.method === "sendMessage" && c.body.text.startsWith("📅"))).toHaveLength(0);
 });
 
@@ -58,14 +60,14 @@ it("empty summary", async () => {
   expect(tg[0].body.text).toContain("Không có việc nào 🎉");
 });
 
-it("retries warning if Telegram send fails", async () => {
+it("retries reminder if Telegram send fails", async () => {
   await addDeadline(env.DB, "A", T0, T0 + 10 * H);
   vi.stubGlobal("fetch", vi.fn(async () => new Response("down", { status: 502 })));
-  await runCron(env, T0 + 8 * H);
+  await runCron(env, T0 + 10 * H);
   tg = mockFetch().tg;
-  await runCron(env, T0 + 8 * H + 60_000);
+  await runCron(env, T0 + 10 * H + 60_000);
   expect(tg).toHaveLength(1);
-  expect(tg[0].body.text).toContain("Sắp hết hạn");
+  expect(tg[0].body.text).toContain("Nhắc việc");
 });
 
 it("purges drafts older than 24h", async () => {
@@ -112,13 +114,13 @@ it("a failed summary is resent next minute, once", async () => {
 it("a network exception does not crash cron or lose reminders", async () => {
   const { addEvent } = await import("../src/db");
   await addDeadline(env.DB, "A", T0, T0 + 10 * H);
-  await addEvent(env.DB, { title: "Ev", note: null, start_at: T0 + 8 * H + 20 * 60_000, end_at: null, all_day: 0, rrule: null, until_at: null, remind_min: 30 }, T0);
+  await addEvent(env.DB, { title: "Ev", note: null, start_at: T0 + 10 * H + 20 * 60_000, end_at: null, all_day: 0, rrule: null, until_at: null, remind_min: 30 }, T0);
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("net"); }));
-  await expect(runCron(env, T0 + 8 * H)).resolves.toBeUndefined();
+  await expect(runCron(env, T0 + 10 * H)).resolves.toBeUndefined();
   tg = mockFetch().tg;
-  await runCron(env, T0 + 8 * H + 60_000);
-  expect(texts().some((x) => x.includes("Sắp hết hạn"))).toBe(true);
+  await runCron(env, T0 + 10 * H + 60_000);
+  expect(texts().some((x) => x.includes("Nhắc việc"))).toBe(true);
   expect(texts().some((x) => x.includes("🔔"))).toBe(true);
   vi.restoreAllMocks();
 });
@@ -132,7 +134,7 @@ it("morning summary md: button keeps today's schedule; cleanUp skips non-zero mi
   await worker.fetch(req({ update_id: 2, callback_query: { id: "q", data: "md:1", message: { message_id: 9, chat: { id: 42 } } } }), env);
   const edit = tg.find((c) => c.method === "editMessageText")!.body;
   expect(edit.text).toContain("Chào buổi sáng");
-  expect(edit.text).toContain("trống cả ngày");
+  expect(edit.text).toContain("Không có lịch hay hạn nào.");
 
   const { addPending } = await import("../src/db");
   await addPending(env.DB, [], seven - 25 * H);

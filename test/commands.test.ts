@@ -24,7 +24,7 @@ describe("commands", () => {
   it("/add invalid shows usage", async () => {
     await send("/add 31/02 x");
     expect(await rows()).toHaveLength(0);
-    expect(tg[0].body.text).toContain("GHI VIỆC");
+    expect(tg[0].body.text).toContain("Cú pháp:");
     expect(tg[0].body.text.split("\n").length).toBeLessThanOrEqual(16);
   });
   it("/list", async () => {
@@ -41,7 +41,7 @@ describe("commands", () => {
     await send("/del 99");
     expect(tg[0].body.text).toContain("Không tìm thấy");
     await send("/del 1");
-    expect((await rows())[0].deleted_at).not.toBeNull(); // in the trash, not gone
+    expect(await rows()).toHaveLength(0);
   });
 });
 

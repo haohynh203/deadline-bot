@@ -1,25 +1,22 @@
 import type { Deadline } from "./db";
 import { formatVN, VN_OFFSET, MINUTE, HOUR, DAY } from "./time";
-import { busyEnd, dayStart, freeSlots, WINDOW_END_H, type Occurrence } from "./events";
+import { busyEnd, dayStart, type Occurrence } from "./events";
 import { repeatLabel } from "./repeat";
 
 export type Keyboard = { inline_keyboard: { text: string; callback_data: string }[][] };
 
 export const USAGE = [
-  "👋 <b>DEADLINE Tới chơi</b>: ghi việc, nhắc hạn, xem lịch",
+  "👋 <b>DEADLINE BOT</b> · ghi lịch, ghi chú & tracking việc theo tuần",
   "",
-  "✍️ <b>GHI VIỆC</b>",
-  "• Cứ nhắn thẳng hoặc gửi voice/forward (chat riêng), không cần lệnh; việc hay lịch bot tự phân biệt rồi hiện bản xem trước: bấm Lưu, Sửa (trả lời để chỉnh) hoặc Huỷ. Trong nhóm thêm <code>/dl</code> ở đầu",
-  "   <i>mai gọi khách, gấp · tối thứ 7 đi chơi 18h · mỗi thứ 6 nộp báo cáo</i>",
-  "• <code>/todo Gọi khách</code> · <code>/add 05/12 17:00 Nộp báo cáo</code>",
+  "✍️ <b>GHI LỊCH & VIỆC</b>",
+  "• Nhắn thẳng, gửi voice hoặc forward (chat riêng) để bot tách lịch hẹn, việc cần làm và ghi chú họp; trong nhóm thêm <code>/dl</code> ở đầu",
+  "• <code>/todo Gọi khách | ghi chú</code> · <code>/add 05/12 15:00 Nộp báo cáo</code> · <code>/event Họp team 14h</code>",
   "",
-  "📋 <b>XEM VÀ SỬA</b>",
-  "• <code>/list</code> · <code>/done</code> (đã xong) · <code>/today</code> · <code>/week</code> · <code>/trash</code>",
-  "• Bấm ✅1 ✅2… để xong; bấm <code>/t3</code> cuối mỗi việc để mở chi tiết",
-  "• <code>/done 3 4</code> · <code>/doing 3</code> · <code>/hot 3</code> · <code>/note 3 …</code> · <code>/del 3</code>",
+  "📋 <b>THEO DÕI & BÁO CÁO</b>",
+  "• <code>/list</code> (việc đang mở) · <code>/find từ khoá</code> (tìm cả việc đã xong) · <code>/week</code> (lịch & task theo tuần) · <code>/today</code> · <code>/report</code> (copy báo cáo công ty)",
+  "• Bấm ✅1 ✅2… để xong; bấm <code>/t3</code> để mở chi tiết · <code>/done 3 4</code> · <code>/doing 3</code> · <code>/note 3 …</code> · <code>/editdl 3 …</code> · <code>/del 3</code> · <code>/clear</code>",
   "",
-  "📅 <b>LỊCH</b>: <code>/free 2</code> · <code>/edit</code> · <code>/delevent</code>",
-  "🔔 <b>TỰ ĐỘNG</b>: 7h tóm tắt · cảnh báo ở 80% hạn · hỏi khi quá hạn · 21h tổng kết · tối Chủ nhật thống kê",
+  "🔔 <b>TỰ ĐỘNG</b>: nhắc trước lịch hẹn · nhắc đúng giờ task · 7h tóm tắt sáng · tối Chủ nhật gửi báo cáo tuần",
 ].join("\n");
 
 type Button = { text: string; callback_data: string };
@@ -30,12 +27,12 @@ export const grid = (buttons: Button[], perRow = 6): Button[][] => {
   return rows;
 };
 
-export type Screen = "list" | "done" | "today" | "week";
-const SCREEN_LABELS: Record<Screen, string> = { list: "Việc", done: "Đã xong", today: "Hôm nay", week: "Tuần" };
+export type Screen = "list" | "week" | "today" | "report";
+const SCREEN_LABELS: Record<Screen, string> = { list: "Việc", week: "Theo tuần", today: "Hôm nay", report: "Báo cáo" };
 
 /** Buttons to the other three screens. */
 export const navRow = (current: Screen) =>
-  (["list", "done", "today", "week"] as const).filter((s) => s !== current).map((s) => ({ text: SCREEN_LABELS[s], callback_data: `nv:${s}` }));
+  (["list", "week", "today", "report"] as const).filter((s) => s !== current).map((s) => ({ text: SCREEN_LABELS[s], callback_data: `nv:${s}` }));
 
 /** Plain-text button label, cut by code point so emoji are never split. */
 export function shortLabel(s: string, max = 30): string {
@@ -88,7 +85,7 @@ const MAX_SHOWN_TITLE = 100;
 /** `n` is the task's number in this message; `/t<id>` at the end is a link Telegram lets you tap to open the task's card. */
 function line(d: Deadline, now: number, g: Group, n: number): string {
   const meta = [d.due_at === null ? "" : dueText(d.due_at, now, g), d.label ? `<i>${escapeHtml(d.label)}</i>` : "", `/t${d.id}`].filter(Boolean).join(" · ");
-  return `${n}. ${d.priority ? "🔥 " : ""}<b>${escapeHtml(shortLabel(d.title, MAX_SHOWN_TITLE))}</b>${d.repeat ? " ↻" : ""}${d.note ? " ✎" : ""}\n   ${meta}`;
+  return `${n}. <b>${escapeHtml(shortLabel(d.title, MAX_SHOWN_TITLE))}</b>${d.repeat ? " ↻" : ""}${d.note ? " ✎" : ""}\n   ${meta}`;
 }
 
 /** Escaped title, bounded so that a single-item message always fits (rows saved before input limits). */
@@ -135,16 +132,17 @@ export function renderSummary(items: Deadline[], now: number, agenda = "") {
   return agenda ? { ...r, text: clip(`${r.text}\n\n${agenda}`, 4000) } : r;
 }
 
-export const renderWarning = (d: Deadline, now: number): { text: string; keyboard: Keyboard } => ({
-  text: `<b>Sắp hết hạn</b>\n\n<b>${titleHtml(d.title)}</b>\n${dueText(d.due_at, now)} · <code>#${d.id}</code>`,
+export const renderTaskReminder = (d: Deadline, now: number): { text: string; keyboard: Keyboard } => ({
+  text: `🔔 <b>Nhắc việc</b>\n\n<b>${titleHtml(d.title)}</b>\n${dueText(d.due_at, now)} · <code>#${d.id}</code>${d.note ? `\n📝 ${escapeHtml(shortLabel(d.note, 200))}` : ""}`,
   keyboard: { inline_keyboard: [[
     { text: "✅ Xong", callback_data: `wd:${d.id}` },
+    { text: "⏰ +1 giờ", callback_data: `sh:${d.id}` },
     { text: "⏳ Dời 1 ngày", callback_data: `sn:${d.id}` },
   ]] },
 });
 
-export const draftLine = (title: string, due: number | null, now: number, priority = 0, repeat: string | null = null) =>
-  `${priority ? "🔥 " : ""}<b>${escapeHtml(title)}</b>\n   ${dueText(due, now)}${repeat ? ` · ↻ ${repeatLabel(repeat)}` : ""}`;
+export const draftLine = (title: string, due: number | null, now: number, repeat: string | null = null) =>
+  `<b>${escapeHtml(title)}</b>\n   ${dueText(due, now)}${repeat ? ` · ↻ ${repeatLabel(repeat)}` : ""}`;
 
 export const savedLine = (id: number, title: string, due: number | null) =>
   `✅ Đã lưu <b>${escapeHtml(title)}</b>\n   ${due === null ? "chưa có hạn" : formatVN(due)} · /t${id}`;
@@ -168,49 +166,16 @@ export const eventLine = (o: Occurrence) =>
 export const eventFull = (o: Occurrence, id?: number) =>
   `${id ? `<code>#${id}</code> ` : ""}📅 ${dayLabel(o.start)} · ${eventLine(o)}${o.ev.rrule ? ` 🔁 ${repeatLabel(o.ev.rrule)}` : ""}`;
 
-const dayLabel = (ms: number) => `${weekday(ms)} ${dm(ms)}`;
-const slotText = (s: { start: number; end: number }) => `${hm(s.start)}–${s.end - dayStart(s.end) === 0 ? "24:00" : hm(s.end)}`;
+export const dayLabel = (ms: number) => `${weekday(ms)} ${dm(ms)}`;
 
-/** One VN day: events, deadlines due that day, then free time from max(day, now). */
-export function renderDay(occs: Occurrence[], deadlines: Deadline[], day: number, now: number): string {
+/** One VN day: events and deadlines due that day. */
+export function renderDay(occs: Occurrence[], deadlines: Deadline[], day: number): string {
   const mine = occs.filter((o) => o.start < day + DAY && busyEnd(o) > day);
   const dls = deadlines.filter((d) => d.due_at !== null && d.due_at >= day && d.due_at < day + DAY).sort((a, b) => a.due_at! - b.due_at!);
   const lines = [`<b>${dayLabel(day)}</b>`];
   for (const o of mine) lines.push(` • <code>#${o.ev.id}</code> ${eventLine(o)}`);
-  for (const d of dls) lines.push(` ⏰ ${hm(d.due_at!)} ${escapeHtml(d.title)}`);
-  if (day + WINDOW_END_H * HOUR <= now) return lines.join("\n");
-  if (!mine.length) lines.push(" ✅ trống cả ngày");
-  else {
-    const free = freeSlots(mine, Math.max(day, now), day + DAY, 30 * MINUTE);
-    lines.push(free.length ? ` ➜ trống: ${free.map(slotText).join(", ")}` : " ➜ kín lịch");
-  }
-  return lines.join("\n");
-}
-
-export function renderWeek(occs: Occurrence[], deadlines: Deadline[], ws: number, now: number): { text: string; keyboard: Keyboard } {
-  const days = Array.from({ length: 7 }, (_, i) => ws + i * DAY);
-  const text = [`📅 <b>Tuần ${dm(ws)} – ${dm(ws + 6 * DAY)}</b>`, ...days.map((d) => renderDay(occs, deadlines, d, now))].join("\n\n");
-  const dels = grid(occs.filter((o) => busyEnd(o) > now).slice(0, 30)
-    .map((o) => ({ text: shortLabel(`🗑 ${dayLabel(o.start)} ${o.ev.title}`, 30), callback_data: `ex:${o.ev.id}:${o.start}` })), 2);
-  const rows: Keyboard["inline_keyboard"] = [...dels, [{ text: "◀ Tuần trước", callback_data: `wk:${ws - 7 * DAY}` }, { text: "Tuần sau ▶", callback_data: `wk:${ws + 7 * DAY}` }], navRow("week")];
-  return { text: clip(text, 4000, "… <i>(lịch dài quá, xem từng ngày bằng /today)</i>"), keyboard: { inline_keyboard: rows } };
-}
-
-/** Free slots grouped by day; a slot is marked with the first open deadline due within 3 days after it starts. */
-export function renderFree(slots: { start: number; end: number }[], deadlines: Deadline[], minH: number): string {
-  return clip(renderFreeRaw(slots, deadlines, minH), 4000, "… <i>(còn nhiều khoảng trống, thử /free với số giờ lớn hơn)</i>");
-}
-function renderFreeRaw(slots: { start: number; end: number }[], deadlines: Deadline[], minH: number): string {
-  if (!slots.length) return `Không còn khoảng trống ≥ ${minH} giờ trong 7 ngày tới 😵`;
-  const lines = [`🕒 <b>Khoảng trống ≥ ${minH} giờ (7 ngày tới)</b>`];
-  let cur = -1;
-  for (const s of slots) {
-    const d = dayStart(s.start);
-    if (d !== cur) { lines.push(`\n<b>${dayLabel(d)}</b>`); cur = d; }
-    const dl = deadlines.filter((x) => x.due_at !== null && x.due_at >= s.start && x.due_at - s.start <= 3 * DAY).sort((a, b) => a.due_at! - b.due_at!)[0];
-    const hours = Math.round(((s.end - s.start) / HOUR) * 10) / 10;
-    lines.push(` • ${slotText(s)} <i>(${hours}h)</i>${dl ? ` · trước ⏰ ${escapeHtml(dl.title)} ${formatVN(dl.due_at!)}` : ""}`);
-  }
+  for (const d of dls) lines.push(` ⏰ ${hm(d.due_at!)} ${escapeHtml(d.title)} · /t${d.id}`);
+  if (!mine.length && !dls.length) lines.push(" Không có lịch hay hạn nào.");
   return lines.join("\n");
 }
 
