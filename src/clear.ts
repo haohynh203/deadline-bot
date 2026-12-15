@@ -14,8 +14,8 @@ async function deleteRange(env: Env, ids: number[], budget: { calls: number }): 
   if (await tg.deleteMessages(env, ids)) return true;
   if (ids.length > 1) {
     const mid = Math.ceil(ids.length / 2);
-    await deleteRange(env, ids.slice(0, mid), budget); // newer half first
-    await deleteRange(env, ids.slice(mid), budget);
+    // Newer half first; if it hits an undeletable (older than 48h) message, everything in the older half will fail too.
+    if (await deleteRange(env, ids.slice(0, mid), budget)) await deleteRange(env, ids.slice(mid), budget);
   }
   return false;
 }

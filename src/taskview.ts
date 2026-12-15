@@ -1,6 +1,6 @@
 import type { Deadline } from "./db";
 import type { Item } from "./gemini";
-import { escapeHtml, titleHtml, dueText, draftLine, navRow, shortLabel, clip, hm, dm, weekday, dayLabel, eventLine, type Keyboard } from "./format";
+import { escapeHtml, titleHtml, dueText, draftLine, navRow, grid, shortLabel, clip, hm, dm, weekday, dayLabel, eventLine, type Keyboard } from "./format";
 import { repeatLabel } from "./repeat";
 import { weekStart, type Occurrence } from "./events";
 import { VN_OFFSET, DAY, formatVN } from "./time";
@@ -56,9 +56,7 @@ export function renderDraft(items: Item[], skip: number[], pendingId: number, no
   const label = items.find((i) => i.label)?.label;
   const body = items.map((i, k) => draftItem(i, k + 1, skip.includes(k), now)).join("\n");
   const text = clip(`<b>Xem trước</b> · ${items.length} việc${label ? ` · <i>${escapeHtml(label)}</i>` : ""}\n\n${heardLine(heard)}${body}\n\n<i>Bấm số để bỏ hoặc chọn lại từng việc.</i>`, 3900);
-  const toggles = items.map((_, k) => btn(`${skip.includes(k) ? "☐" : "☑"} ${k + 1}`, `tg:${pendingId}:${k}`));
-  const rows: Keyboard["inline_keyboard"] = [];
-  for (let k = 0; k < toggles.length; k += 6) rows.push(toggles.slice(k, k + 6));
+  const rows = grid(items.map((_, k) => btn(`${skip.includes(k) ? "☐" : "☑"} ${k + 1}`, `tg:${pendingId}:${k}`)));
   rows.push(keep > 0 ? [btn(`✅ Lưu ${keep} việc`, `ok:${pendingId}`), btn("Sửa", `dr:${pendingId}`), btn("❌ Huỷ", `no:${pendingId}`)] : [btn("❌ Huỷ", `no:${pendingId}`)]);
   return { text, keyboard: { inline_keyboard: rows } };
 }
@@ -121,8 +119,9 @@ export function renderReport(r: ReportData, now: number): View {
   const row = (d: Deadline, prefix: string, extra = "") => `- ${prefix}${escapeHtml(shortLabel(d.title, 100))}${extra}${d.label ? ` (${escapeHtml(d.label)})` : ""}${notePart(d.note)}`;
   const out = [`BÁO CÁO CÔNG VIỆC ${dm(r.from)} – ${dm(endMs)}/${year}${r.kw ? ` · ${escapeHtml(r.kw)}` : ""}`, "", r.done.length ? `Đã hoàn thành (${r.done.length}):` : "Chưa có việc nào hoàn thành trong kỳ này."];
   for (const d of r.done) out.push(row(d, `${dm(d.done_at ?? d.created_at)}  `));
-  if (r.inPeriod.length) out.push("", `Đang thực hiện (${r.inPeriod.length}):`, ...r.inPeriod.map((d) => row(d, d.doing ? "[Đang làm] " : "", d.due_at !== null ? ` (hạn ${dm(d.due_at)})` : "")));
-  if (r.carry.length) out.push("", `Tồn từ trước (${r.carry.length}):`, ...r.carry.map((d) => row(d, d.doing ? "[Đang làm] " : "", d.due_at !== null ? ` (hạn ${dm(d.due_at)})` : "")));
+  const openRow = (d: Deadline) => row(d, d.doing ? "[Đang làm] " : "", d.due_at !== null ? ` (hạn ${dm(d.due_at)})` : "");
+  if (r.inPeriod.length) out.push("", `Đang thực hiện (${r.inPeriod.length}):`, ...r.inPeriod.map(openRow));
+  if (r.carry.length) out.push("", `Tồn từ trước (${r.carry.length}):`, ...r.carry.map(openRow));
   const curWs = weekStart(now);
   const rows: Keyboard["inline_keyboard"] = [];
   if (r.weekly && !r.kw) {

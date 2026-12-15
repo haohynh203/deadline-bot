@@ -10,22 +10,27 @@ export type Occurrence = { ev: EventRow; start: number; end: number | null };
 /** 00:00 VN of the day containing ms (as UTC ms). */
 export const dayStart = (ms: number) => Math.floor((ms + VN_OFFSET) / DAY) * DAY - VN_OFFSET;
 /** ISO weekday (1=Mon..7=Sun) in VN time. */
-const isoDow = (ms: number) => ((new Date(ms + VN_OFFSET).getUTCDay() + 6) % 7) + 1;
+export const isoDow = (ms: number) => new Date(ms + VN_OFFSET).getUTCDay() || 7;
 /** Monday 00:00 VN of the week containing ms. */
 export const weekStart = (ms: number) => { const d = dayStart(ms); return d - (isoDow(d) - 1) * DAY; };
 
 export const busyEnd = (o: Occurrence) => o.end ?? o.start + HOUR;
 
-function matches(rrule: string, day: number, startAt: number): boolean {
-  if (rrule === "daily") return true;
+function matcher(rrule: string, startAt: number): ((day: number) => boolean) | null {
+  if (rrule === "daily") return () => true;
   if (rrule === "monthly") {
     const dom = new Date(startAt + VN_OFFSET).getUTCDate();
-    const t = new Date(day + VN_OFFSET);
-    const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
-    return t.getUTCDate() === Math.min(dom, last);
+    return (day) => {
+      const t = new Date(day + VN_OFFSET);
+      const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
+      return t.getUTCDate() === Math.min(dom, last);
+    };
   }
-  if (rrule.startsWith("weekly:")) return rrule.slice(7).split(",").map(Number).includes(isoDow(day));
-  return false;
+  if (rrule.startsWith("weekly:")) {
+    const days = new Set(rrule.slice(7).split(",").map(Number));
+    return (day) => days.has(isoDow(day));
+  }
+  return null;
 }
 
 export function expand(evs: EventRow[], from: number, to: number, exceptions: Set<string>): Occurrence[] {
@@ -37,18 +42,15 @@ export function expand(evs: EventRow[], from: number, to: number, exceptions: Se
       if (start >= to || start + (dur ?? HOUR) <= from || exceptions.has(`${ev.id}:${start}`)) return;
       out.push({ ev, start, end: dur === null ? null : start + dur });
     };
-    if (!ev.rrule) {
-      // one-off: include if it overlaps the window (multi-hour/all-day events starting earlier still count)
-      const end = ev.end_at ?? ev.start_at + HOUR;
-      if (ev.start_at < to && end > from && !exceptions.has(`${ev.id}:${ev.start_at}`)) out.push({ ev, start: ev.start_at, end: ev.end_at });
-      continue;
-    }
+    if (!ev.rrule) { push(ev.start_at); continue; }
+    const match = matcher(ev.rrule, ev.start_at);
+    if (!match) continue;
     const tod = ev.start_at - dayStart(ev.start_at);
     const back = Math.ceil((dur ?? HOUR) / DAY) * DAY; // look back far enough for overnight/multi-day occurrences
     for (let d = Math.max(dayStart(from) - back, dayStart(ev.start_at)); d < to; d += DAY) {
       const start = d + tod;
       if (ev.until_at !== null && start > ev.until_at) break;
-      if (start >= ev.start_at && matches(ev.rrule, d, ev.start_at)) push(start);
+      if (start >= ev.start_at && match(d)) push(start);
     }
   }
   return out.sort((a, b) => a.start - b.start);

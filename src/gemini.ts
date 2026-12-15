@@ -33,7 +33,7 @@ const TIMEOUT_MS = 10_000;
 export type Failure = "busy" | "error" | null;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** One model, up to 3 attempts on overload. A network error or timeout is not retried, so the webhook cannot hang. */
+/** One model, up to 2 attempts on overload. A network error or timeout is not retried, so the webhook cannot hang. */
 async function callModel(env: Env, model: string, body: string, timeoutMs = TIMEOUT_MS): Promise<{ text: string | null } | "busy" | "error"> {
   const delay = env.RETRY_DELAY_MS ?? 1500;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -60,7 +60,7 @@ const MAX_LABEL = 40;
 const clean = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
 const cleanTitle = (v: unknown) => clean(v, MAX_TITLE);
 
-/** Sends a prompt; returns parsed JSON or a Failure. Throws if the reply is not JSON. `user` is text or ready-made parts (e.g. inline audio). */
+/** Sends a prompt; returns parsed JSON or a Failure. `user` is text or ready-made parts (e.g. inline audio). */
 async function ask(env: Env, system: string, user: string | object[], timeoutMs = TIMEOUT_MS): Promise<any> {
   const parts = typeof user === "string" ? [{ text: user }] : user;
   const body = JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", temperature: 0 } });
@@ -68,7 +68,13 @@ async function ask(env: Env, system: string, user: string | object[], timeoutMs 
   let raw = await callModel(env, primary, body, timeoutMs);
   if (raw === "busy" && primary !== FALLBACK_MODEL) raw = await callModel(env, FALLBACK_MODEL, body, timeoutMs);
   if (typeof raw === "string") return raw;
-  return raw.text === null ? null : JSON.parse(raw.text);
+  if (raw.text === null) return null;
+  try {
+    return JSON.parse(raw.text);
+  } catch (e) {
+    console.error("gemini parse", e);
+    return null;
+  }
 }
 
 const askText = (out: any): { ask: string } | null =>
@@ -76,45 +82,37 @@ const askText = (out: any): { ask: string } | null =>
 
 function parseTasks(out: any): Extracted | null {
   const label = clean(out.label, MAX_LABEL) || null;
-  const items: Item[] = (Array.isArray(out.items) ? out.items : [])
-    .map((i: any): Item => {
-      const due = typeof i?.due === "string" ? Date.parse(i.due) : NaN;
-      const hasDue = Number.isFinite(due);
-      const repeat = hasDue && typeof i?.repeat === "string" && REPEAT_RE.test(i.repeat) ? i.repeat : null;
-      return { title: cleanTitle(i?.title), due: hasDue ? due : null, note: clean(i?.note, MAX_NOTE) || null, label, repeat };
-    })
-    .filter((i: Item) => i.title)
-    .slice(0, MAX_ITEMS);
-  const flags: boolean[] = (Array.isArray(out.items) ? out.items : []).filter((i: any) => cleanTitle(i?.title)).slice(0, MAX_ITEMS).map((i: any) => i?.event === true);
-  if (items.length) return flags.every(Boolean) ? { items, event: true } : { items };
+  const items: Item[] = [];
+  let allEvents = true;
+  for (const i of Array.isArray(out.items) ? out.items : []) {
+    const title = cleanTitle(i?.title);
+    if (!title) continue;
+    const due = typeof i?.due === "string" ? Date.parse(i.due) : NaN;
+    const hasDue = Number.isFinite(due);
+    const repeat = hasDue && typeof i?.repeat === "string" && REPEAT_RE.test(i.repeat) ? i.repeat : null;
+    items.push({ title, due: hasDue ? due : null, note: clean(i?.note, MAX_NOTE) || null, label, repeat });
+    if (i?.event !== true) allEvents = false;
+    if (items.length >= MAX_ITEMS) break;
+  }
+  if (items.length) return allEvents ? { items, event: true } : { items };
   return askText(out);
 }
 
 /** Returns the extracted tasks, a clarifying question, or a Failure. */
 export async function extract(env: Env, text: string, now: number): Promise<Extracted | Failure> {
-  try {
-    const out = await ask(env, prompt(now), text);
-    if (typeof out === "string" || out === null) return out as Failure;
-    return parseTasks(out);
-  } catch (e) {
-    console.error("gemini parse", e);
-    return null;
-  }
+  const out = await ask(env, prompt(now), text);
+  if (typeof out === "string" || out === null) return out as Failure;
+  return parseTasks(out);
 }
 
 const VOICE_TIMEOUT_MS = 25_000;
 
 /** Same as `extract`, from a voice note (base64 audio). The result also carries a short transcript in `heard`. */
 export async function extractVoice(env: Env, audioBase64: string, mimeType: string, now: number): Promise<Extracted | Failure> {
-  try {
-    const out = await ask(env, prompt(now, true), [{ inlineData: { mimeType, data: audioBase64 } }, { text: "Ghi âm ở trên." }], VOICE_TIMEOUT_MS);
-    if (typeof out === "string" || out === null) return out as Failure;
-    const r = parseTasks(out);
-    return r && "items" in r ? { ...r, heard: clean(out.heard, 300) || undefined } : r;
-  } catch (e) {
-    console.error("gemini parse", e);
-    return null;
-  }
+  const out = await ask(env, prompt(now, true), [{ inlineData: { mimeType, data: audioBase64 } }, { text: "Ghi âm ở trên." }], VOICE_TIMEOUT_MS);
+  if (typeof out === "string" || out === null) return out as Failure;
+  const r = parseTasks(out);
+  return r && "items" in r ? { ...r, heard: clean(out.heard, 300) || undefined } : r;
 }
 
 export const MAX_REMIND_MIN = 30 * 24 * 60;
@@ -151,17 +149,15 @@ function toDraft(e: any, defaultRemind = 30): EventDraft | null {
     remind_min: Math.min(remind, MAX_REMIND_MIN), ...(remind > MAX_REMIND_MIN && { remind_capped: true }) };
 }
 
+function parseEvents(out: any, defaultRemind = 30): { events: EventDraft[] } | { ask: string } | null {
+  const events = (Array.isArray(out.events) ? out.events : []).map((e: any) => toDraft(e, defaultRemind)).filter((e: EventDraft | null): e is EventDraft => e !== null);
+  return events.length ? { events } : askText(out);
+}
+
 export async function extractEvent(env: Env, text: string, now: number): Promise<{ events: EventDraft[] } | { ask: string } | Failure> {
-  try {
-    const out = await ask(env, eventPrompt(now), text);
-    if (typeof out === "string" || out === null) return out as Failure;
-    const events = (Array.isArray(out.events) ? out.events : []).map((e: any) => toDraft(e)).filter((e: EventDraft | null): e is EventDraft => e !== null);
-    if (events.length) return { events };
-    return askText(out);
-  } catch (e) {
-    console.error("gemini parse", e);
-    return null;
-  }
+  const out = await ask(env, eventPrompt(now), text);
+  if (typeof out === "string" || out === null) return out as Failure;
+  return parseEvents(out);
 }
 
 export async function extractEventEdit(env: Env, cur: EventRow, text: string, now: number): Promise<{ events: EventDraft[] } | { ask: string } | Failure> {
@@ -170,15 +166,9 @@ export async function extractEventEdit(env: Env, cur: EventRow, text: string, no
     ? `cả ngày ${iso(cur.start_at).slice(0, 10)}${cur.end_at && cur.end_at > cur.start_at + DAY ? ` đến ${iso(cur.end_at - 1).slice(0, 10)}` : ""} (all_day=true)`
     : `từ ${iso(cur.start_at)}${cur.end_at ? ` đến ${iso(cur.end_at)}` : ""} (all_day=false)`;
   const desc = `Sự kiện hiện tại: tiêu đề "${cur.title}", ${when}, ${cur.note ? `note="${cur.note}"` : "note=null"}, ${cur.rrule ? `repeat="${cur.rrule}"${cur.until_at ? `, until=${iso(cur.until_at).slice(0, 10)}` : ""}` : "repeat=null"}, remind_min=${cur.remind_min}.\nYêu cầu sửa: ${text}\nTrả về đúng 1 sự kiện sau khi sửa; phần nào không nhắc tới thì giữ nguyên như hiện tại.`;
-  try {
-    const out = await ask(env, eventPrompt(now), desc);
-    if (typeof out === "string" || out === null) return out as Failure;
-    const events = (Array.isArray(out.events) ? out.events : []).map((e: any) => toDraft(e, cur.remind_min)).filter((e: EventDraft | null): e is EventDraft => e !== null);
-    return events.length ? { events } : askText(out);
-  } catch (e) {
-    console.error("gemini parse", e);
-    return null;
-  }
+  const out = await ask(env, eventPrompt(now), desc);
+  if (typeof out === "string" || out === null) return out as Failure;
+  return parseEvents(out, cur.remind_min);
 }
 
 const editPrompt = (now: number) => `Bạn sửa một deadline theo yêu cầu tiếng Việt. Tin nhắn gồm deadline hiện tại và yêu cầu sửa.
@@ -190,17 +180,12 @@ Trả về JSON: {"title":string,"due":"YYYY-MM-DDTHH:MM:00+07:00"|null,"ask":st
 - Nếu không hiểu yêu cầu, đặt "ask" là một câu hỏi lại ngắn bằng tiếng Việt.${SAFETY}`;
 
 export async function extractDeadlineEdit(env: Env, cur: { title: string; due: number | null }, text: string, now: number): Promise<{ title: string; due: number | null } | { ask: string } | Failure> {
-  try {
-    const out = await ask(env, editPrompt(now), `Việc hiện tại: tiêu đề "${cur.title}", ${cur.due === null ? "chưa có hạn" : `hạn ${formatVN(cur.due)} năm ${new Date(cur.due + VN_OFFSET).getUTCFullYear()}`}.\nYêu cầu sửa: ${text}`);
-    if (typeof out === "string" || out === null) return out as Failure;
-    const q = askText(out);
-    if (q) return q;
-    const title = cleanTitle(out.title) || cur.title;
-    if (out.due === null && typeof out.title === "string") return { title, due: null };
-    const due = typeof out.due === "string" ? Date.parse(out.due) : NaN;
-    return Number.isFinite(due) ? { title, due } : null;
-  } catch (e) {
-    console.error("gemini parse", e);
-    return null;
-  }
+  const out = await ask(env, editPrompt(now), `Việc hiện tại: tiêu đề "${cur.title}", ${cur.due === null ? "chưa có hạn" : `hạn ${formatVN(cur.due)} năm ${new Date(cur.due + VN_OFFSET).getUTCFullYear()}`}.\nYêu cầu sửa: ${text}`);
+  if (typeof out === "string" || out === null) return out as Failure;
+  const q = askText(out);
+  if (q) return q;
+  const title = cleanTitle(out.title) || cur.title;
+  if (out.due === null && typeof out.title === "string") return { title, due: null };
+  const due = typeof out.due === "string" ? Date.parse(out.due) : NaN;
+  return Number.isFinite(due) ? { title, due } : null;
 }

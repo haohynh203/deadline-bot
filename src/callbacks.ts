@@ -6,9 +6,9 @@ import { renderDraft } from "./taskview";
 import { weekStart, dayStart } from "./events";
 import { formatVN, HOUR, DAY } from "./time";
 import type { Item, EventDraft } from "./gemini";
+import { draftOcc, editKeyboard, undoKeyboard, listView, summaryView, todayView, weekView, reportView, detailView } from "./views";
 
 type Draft = { kind?: string; items: Item[]; skip: number[]; heard?: string };
-import { draftOcc, editKeyboard, undoKeyboard, listView, summaryView, todayView, weekView, reportView, detailView } from "./views";
 
 async function handleEventCallback(env: Env, q: any, action: string, parts: string[], now: number) {
   const msgId: number = q.message.message_id;
@@ -51,15 +51,15 @@ async function handleEventCallback(env: Env, q: any, action: string, parts: stri
 
 const backToList: Keyboard = { inline_keyboard: [[{ text: "Việc", callback_data: "nv:list" }]] };
 
-/** Moves the due date one day on (or one day from now if it is already past). Returns the new due, or null if there is no due date. */
 /** Removes a notification once handled; if Telegram refuses (older than 48h) it is edited to a short result instead. */
 async function dismiss(env: Env, msgId: number, fallback: string) {
   if (!(await tg.deleteMessages(env, [msgId]))) await tg.editMessage(env, msgId, fallback, backToList);
 }
 
-async function snoozeOneDay(env: Env, d: db.Deadline, now: number): Promise<number | null> {
+/** Moves the due date forward by `delta` (or `delta` from now if already past). Null if there is no due date. */
+async function snoozeBy(env: Env, d: db.Deadline, delta: number, now: number): Promise<number | null> {
   if (d.due_at === null) return null;
-  const next = d.due_at + DAY > now ? d.due_at + DAY : now + DAY;
+  const next = d.due_at + delta > now ? d.due_at + delta : now + delta;
   await db.snooze(env.DB, d.id, next);
   return next;
 }
@@ -145,7 +145,7 @@ export async function handleCallback(env: Env, q: any, now: number) {
   }
 
   if (action === "un") {
-    for (const id of raw.split(",").map(Number)) await db.remove(env.DB, id);
+    await Promise.all(raw.split(",").map(Number).filter((n) => n > 0).map((id) => db.remove(env.DB, id)));
     await tg.editMessage(env, msgId, "↩️ Đã hoàn tác");
     return tg.answerCallback(env, q.id);
   }
@@ -176,7 +176,7 @@ export async function handleCallback(env: Env, q: any, now: number) {
     case "st": await db.setDoing(env.DB, id, !d.doing); return showDetail();
     case "dd": return showDetail(doneToast(id, (await db.completeTask(env.DB, id, now)).next));
     case "ro": await db.reopen(env.DB, id); return showDetail(`↩️ Đã mở lại #${id}`);
-    case "sd": return (await snoozeOneDay(env, d, now)) === null ? tg.answerCallback(env, q.id, "Việc này chưa có hạn") : showDetail("⏳ Đã dời 1 ngày");
+    case "sd": return (await snoozeBy(env, d, DAY, now)) === null ? tg.answerCallback(env, q.id, "Việc này chưa có hạn") : showDetail("⏳ Đã dời 1 ngày");
     case "nt":
       await tg.send(env, `Ghi chú việc #${id}: <b>${titleHtml(d.title)}</b>\n<i>Trả lời tin nhắn này để thêm ghi chú (hoặc gõ "-" để xoá ghi chú)</i>`, { force_reply: true, selective: true });
       return tg.answerCallback(env, q.id);
@@ -185,18 +185,12 @@ export async function handleCallback(env: Env, q: any, now: number) {
       await dismiss(env, msgId, `👍 Đã xong ${name}${r.next ? `\n🔁 Lần tới: ${formatVN(r.next.due)}` : ""}`);
       return tg.answerCallback(env, q.id, doneToast(id, r.next));
     }
-    case "sh": {
-      if (d.due_at === null) return tg.answerCallback(env, q.id, "Việc này chưa có hạn");
-      const next = d.due_at + HOUR > now ? d.due_at + HOUR : now + HOUR;
-      await db.snooze(env.DB, d.id, next);
-      await dismiss(env, msgId, `⏰ Đã dời ${name} sang ${formatVN(next)}`);
-      return tg.answerCallback(env, q.id, `⏰ Đã dời #${id} sang ${formatVN(next)}`);
-    }
-    case "sn": {
-      const next = await snoozeOneDay(env, d, now);
+    case "sh": case "sn": {
+      const icon = action === "sh" ? "⏰" : "⏳";
+      const next = await snoozeBy(env, d, action === "sh" ? HOUR : DAY, now);
       if (next === null) return tg.answerCallback(env, q.id, "Việc này chưa có hạn");
-      await dismiss(env, msgId, `⏳ Đã dời ${name} sang ${formatVN(next)}`);
-      return tg.answerCallback(env, q.id, `⏳ Đã dời #${id} sang ${formatVN(next)}`);
+      await dismiss(env, msgId, `${icon} Đã dời ${name} sang ${formatVN(next)}`);
+      return tg.answerCallback(env, q.id, `${icon} Đã dời #${id} sang ${formatVN(next)}`);
     }
     case "rm":
       await db.remove(env.DB, id);

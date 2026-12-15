@@ -66,9 +66,11 @@ it("/clear deletes recent messages in batches of 100 and then shows the list", a
 
 it("/clear still deletes the recent messages when older ones in the batch cannot be deleted", async () => {
   const deleted = new Set<number>();
+  let delCalls = 0;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body ?? "{}"));
     if (url.endsWith("/deleteMessages")) {
+      delCalls++;
       if (body.message_ids.some((i: number) => i <= 230)) return new Response(JSON.stringify({ ok: false, description: "message can't be deleted for everyone" }), { status: 400 });
       body.message_ids.forEach((i: number) => deleted.add(i));
     }
@@ -77,6 +79,7 @@ it("/clear still deletes the recent messages when older ones in the batch cannot
   await worker.fetch(req({ update_id: 1, message: { message_id: 250, chat: { id: 42 }, text: "/clear" } }), makeEnv());
   for (let i = 231; i <= 250; i++) expect(deleted.has(i)).toBe(true);
   expect(deleted.has(230)).toBe(false);
+  expect(delCalls).toBeLessThan(15);
 });
 
 it("fetch uses ctx.waitUntil when ExecutionContext is provided", async () => {

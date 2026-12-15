@@ -93,23 +93,19 @@ export async function handleCommand(env: Env, text: string, now: number, message
     }
     case "/doing": {
       const id = idsOf(arg)[0];
-      const d = id ? await db.getById(env.DB, id) : null;
       if (!id) return tg.send(env, "Cú pháp: <code>/doing 3</code> (gõ lại để bỏ đang làm)");
+      const d = await db.getById(env.DB, id);
       if (!d || !(await db.setDoing(env.DB, id, !d.doing))) return tg.send(env, notFound([id]));
       return tg.send(env, d.doing ? `⏸ Đã bỏ đang làm <code>#${id}</code> <b>${escapeHtml(d.title)}</b>` : `🔵 Đang làm <code>#${id}</code> <b>${escapeHtml(d.title)}</b>`);
     }
     case "/note": {
       const m = arg.match(/^(\d+)(?:\s+([\s\S]+))?$/);
       if (!m) return tg.send(env, "Cú pháp: <code>/note 3 nội dung</code> (thêm), <code>/note 3 -</code> (xoá), <code>/note 3</code> (xem)");
-      const id = Number(m[1]);
+      const id = Number(m[1]), text = m[2]?.trim();
+      if (text) return handleNoteReply(env, id, text);
       const d = await db.getById(env.DB, id);
       if (!d) return tg.send(env, notFound([id]));
-      const text = m[2]?.trim();
-      if (!text) return tg.send(env, d.note ? `📝 <b>${escapeHtml(d.title)}</b>\n${escapeHtml(d.note)}` : `Chưa có ghi chú. Thêm: <code>/note ${id} nội dung</code>`);
-      if (text === "-") { await db.setNote(env.DB, id, null); return tg.send(env, `🗑 Đã xoá ghi chú <code>#${id}</code>`); }
-      if ((d.note?.length ?? 0) + text.length + 1 > MAX_NOTE_TOTAL) return tg.send(env, `Ghi chú quá dài (tối đa ${MAX_NOTE_TOTAL} ký tự mỗi việc) ✂️`);
-      await db.appendNote(env.DB, id, text);
-      return tg.send(env, `📝 Đã thêm ghi chú vào <code>#${id}</code> <b>${escapeHtml(d.title)}</b>`);
+      return tg.send(env, d.note ? `📝 <b>${escapeHtml(d.title)}</b>\n${escapeHtml(d.note)}` : `Chưa có ghi chú. Thêm: <code>/note ${id} nội dung</code>`);
     }
     case "/dl":
       if (!arg) return tg.send(env, "Cú pháp: <code>/dl thứ 6 17h nộp báo cáo</code> (hoặc dán ghi chú họp)");
@@ -226,7 +222,7 @@ async function saveOneTask(env: Env, i: Item, now: number) {
   return tg.send(env, `✅ <b>Đã lưu</b> · <code>#${id}</code>\n${draftLine(i.title, i.due, now, i.repeat)}${i.note ? `\n   ✎ ${escapeHtml(shortLabel(i.note, 120))}` : ""}`, editKeyboard("t", id));
 }
 
-const DELETE_WORDS = /^(xo[áaá]|xóa|xoá|xoa|hu[ỷủy]|huỷ|hủy|bỏ|delete)$/i;
+const DELETE_WORDS = /^(xóa|xoá|xoa|hủy|huỷ|bỏ|delete)$/i;
 
 /** The user replied to a "Sửa việc/lịch #id" question: apply the instruction (or delete). */
 export async function handleEditReply(env: Env, kind: string, id: number, text: string, now: number) {
@@ -278,13 +274,14 @@ async function handleEvent(env: Env, text: string, now: number) {
 }
 
 async function sendEventDraft(env: Env, events: EventDraft[], now: number, src: string, heard?: string) {
+  const days = [...new Set(events.map((d) => dayStart(d.start_at)))];
+  const occByDay = new Map(await Promise.all(days.map(async (day) => [day, await occurrencesIn(env, day, day + DAY)] as const)));
   const lines: string[] = [];
   for (const d of events) {
     lines.push(eventFull(draftOcc(d)));
     const note = reminderNote(d, d.remind_capped);
     if (note) lines.push(note);
-    const day = dayStart(d.start_at);
-    const clash = overlaps(await occurrencesIn(env, day, day + DAY), d.start_at, d.end_at);
+    const clash = overlaps(occByDay.get(dayStart(d.start_at))!, d.start_at, d.end_at);
     if (clash.length) lines.push(`   ⚠️ trùng với: ${clash.map(eventLine).join("; ")}`);
   }
   const id = await db.addPending(env.DB, { kind: "event", events, src }, now);

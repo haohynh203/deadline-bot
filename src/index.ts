@@ -15,15 +15,18 @@ export async function handleUpdate(env: Env, update: any, now: number) {
   const isPrivate = update.message?.chat?.type === "private";
   if (text?.startsWith("/")) return handleCommand(env, text.trim(), now, update.message.message_id, isPrivate);
   const asked = update.message?.reply_to_message;
-  const target = text && asked?.from?.is_bot && typeof asked.text === "string" ? asked.text.match(/^Sửa (việc|lịch) #(\d+)/) : null;
-  const draft = text && asked?.from?.is_bot && typeof asked.text === "string" ? asked.text.match(/^Sửa bản nháp #(\d+)/) : null;
-  const noteTarget = text && asked?.from?.is_bot && typeof asked.text === "string" ? asked.text.match(/^Ghi chú việc #(\d+)/) : null;
-  if (draft) return handleDraftReply(env, Number(draft[1]), text!.trim(), now);
-  if (target) return handleEditReply(env, target[1], Number(target[2]), text!.trim(), now);
-  if (noteTarget) return handleNoteReply(env, Number(noteTarget[1]), text!.trim());
+  const botPrompt = text && asked?.from?.is_bot && typeof asked.text === "string" ? asked.text : "";
+  if (botPrompt) {
+    const draft = botPrompt.match(/^Sửa bản nháp #(\d+)/);
+    if (draft) return handleDraftReply(env, Number(draft[1]), text!.trim(), now);
+    const target = botPrompt.match(/^Sửa (việc|lịch) #(\d+)/);
+    if (target) return handleEditReply(env, target[1], Number(target[2]), text!.trim(), now);
+    const noteTarget = botPrompt.match(/^Ghi chú việc #(\d+)/);
+    if (noteTarget) return handleNoteReply(env, Number(noteTarget[1]), text!.trim());
+  }
   const voice = update.message?.voice ?? (String(update.message?.audio?.mime_type).startsWith("audio/") ? update.message.audio : undefined);
-  if (voice && update.message?.chat?.type === "private") return handleVoice(env, voice, now);
-  if (text && update.message?.chat?.type === "private") return handleText(env, text.trim(), now);
+  if (voice && isPrivate) return handleVoice(env, voice, now);
+  if (text && isPrivate) return handleText(env, text.trim(), now);
   if (update.callback_query) return handleCallback(env, update.callback_query, now);
 }
 

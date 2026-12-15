@@ -79,8 +79,10 @@ async function sendWeekly(env: Env, now: number) {
 
 async function cleanUp(env: Env, now: number) {
   if (vnHourMinute(now).m !== 0) return;
-  await db.purgePending(env.DB, now - DAY);
-  await db.purgeReminded(env.DB, now - 7 * DAY);
-  await db.purgeExceptions(env.DB, now - 30 * DAY);
-  await db.purgeDaily(env.DB, now - 7 * DAY);
+  await Promise.all([
+    db.purgePending(env.DB, now - DAY),
+    db.purgeReminded(env.DB, now - 7 * DAY),
+    db.purgeExceptions(env.DB, now - 30 * DAY),
+    db.purgeDaily(env.DB, now - 7 * DAY),
+  ]);
 }

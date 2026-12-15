@@ -1,10 +1,8 @@
-import { dayStart } from "./events";
+import { dayStart, isoDow } from "./events";
 import { DAY, VN_OFFSET } from "./time";
 
 /** Repeat rules: "daily", "monthly" (same day of the month), "weekly:1,4" (1 = Monday … 7 = Sunday). */
 export const REPEAT_RE = /^(daily|monthly|weekly:[1-7](,[1-7])*)$/;
-
-const isoDow = (day: number) => new Date(day + VN_OFFSET).getUTCDay() || 7;
 
 /** The first occurrence strictly after `now`, counted from `due` and keeping its time of day. Null for an unknown rule. */
 export function nextDue(rule: string, due: number, now: number): number | null {

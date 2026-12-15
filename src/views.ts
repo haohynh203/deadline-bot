@@ -16,23 +16,28 @@ export const editKeyboard = (kind: "t" | "e", id: number): Keyboard => ({ inline
 export const undoKeyboard = (ids: number[]): Keyboard => ({ inline_keyboard: [[{ text: "Hoàn tác", callback_data: `un:${ids.join(",")}` }]] });
 
 export async function occurrencesIn(env: Env, from: number, to: number): Promise<Occurrence[]> {
-  return expand(await db.eventsInRange(env.DB, from, to), from, to, await db.exceptionKeys(env.DB, from, to));
+  const [evs, ex] = await Promise.all([db.eventsInRange(env.DB, from, to), db.exceptionKeys(env.DB, from, to)]);
+  return expand(evs, from, to, ex);
 }
 
 const lower = (s: string) => s.toLocaleLowerCase("vi");
-const matches = (d: db.Deadline, kw: string) => [d.title, d.label, d.note].some((f) => f && lower(f).includes(lower(kw)));
+function filterByKw(items: db.Deadline[], kw?: string): db.Deadline[] {
+  if (!kw) return items;
+  const needle = lower(kw);
+  return items.filter((d) => [d.title, d.label, d.note].some((f) => f && lower(f).includes(needle)));
+}
 
 export async function listView(env: Env, now: number, kw?: string, offset = 0): Promise<View> {
-  const all = await db.listOpen(env.DB);
-  const items = kw ? all.filter((d) => matches(d, kw)) : all;
+  const items = filterByKw(await db.listOpen(env.DB), kw);
   const start = offset > 0 && offset >= items.length ? 0 : offset;
   const header = kw ? `<b>Việc cần làm</b> · “${escapeHtml(kw)}” · ${items.length} việc` : undefined;
   return renderList(items, now, header, false, start, kw);
 }
 
 export async function summaryView(env: Env, now: number): Promise<View> {
-  const agenda = await todayView(env, now, "");
-  return renderSummary(await db.listOpen(env.DB), now, agenda.text.trim());
+  const day = dayStart(now);
+  const [occs, open] = await Promise.all([occurrencesIn(env, day, day + DAY), db.listOpen(env.DB)]);
+  return renderSummary(open, now, clip(renderDay(occs, open, day)));
 }
 
 export async function detailView(env: Env, id: number, now: number): Promise<View | null> {
@@ -42,7 +47,8 @@ export async function detailView(env: Env, id: number, now: number): Promise<Vie
 
 export async function todayView(env: Env, now: number, title = "<b>Hôm nay</b>"): Promise<View> {
   const day = dayStart(now);
-  const text = clip(`${title}\n\n${renderDay(await occurrencesIn(env, day, day + DAY), await db.listOpen(env.DB), day)}`);
+  const [occs, open] = await Promise.all([occurrencesIn(env, day, day + DAY), db.listOpen(env.DB)]);
+  const text = clip(`${title}\n\n${renderDay(occs, open, day)}`);
   return { text, keyboard: { inline_keyboard: [navRow("today")] } };
 }
 
@@ -55,14 +61,14 @@ export async function weekView(env: Env, ws: number, now: number): Promise<View>
 
 export async function reportView(env: Env, from: number, to: number, now: number, weekly = to - from === 7 * DAY, kw?: string): Promise<View> {
   const [doneRaw, openRaw] = await Promise.all([db.listDoneBetween(env.DB, from, to), db.listOpen(env.DB)]);
-  const done = kw ? doneRaw.filter((d) => matches(d, kw)) : doneRaw;
-  const open = kw ? openRaw.filter((d) => matches(d, kw)) : openRaw;
+  const done = filterByKw(doneRaw, kw);
+  const open = filterByKw(openRaw, kw);
   const { inPeriod, carry } = partitionOpenForPeriod(open, from, to, now >= from && now < to);
   return renderReport({ from, to, done, inPeriod, carry, weekly, kw }, now);
 }
 
 export async function findView(env: Env, kw: string, now: number): Promise<View> {
-  const found = (await db.listAll(env.DB)).filter((d) => matches(d, kw));
+  const found = filterByKw(await db.listAll(env.DB), kw);
   if (!found.length) return { text: `Không tìm thấy việc nào khớp “${escapeHtml(kw)}”.`, keyboard: { inline_keyboard: [navRow("list")] } };
   const shown = found.slice(0, 30);
   const lines = shown.map((d) => {

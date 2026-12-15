@@ -43,10 +43,10 @@ export async function markDone(db: D1Database, id: number, now: number): Promise
 
 /** Marks a task done; a repeating task with a due date gets its next occurrence (first one after `now`). */
 export async function completeTask(db: D1Database, id: number, now: number): Promise<{ ok: boolean; next: { id: number; due: number } | null }> {
-  if (!(await markDone(db, id, now))) return { ok: false, next: null };
-  const t = await db.prepare("SELECT * FROM deadlines WHERE id = ?").bind(id).first<Deadline>();
-  const due = t?.repeat && t.due_at !== null ? nextDue(t.repeat, t.due_at, now) : null;
-  if (!t || due === null) return { ok: true, next: null };
+  const t = await db.prepare(`UPDATE deadlines SET done = 1, doing = 0, done_at = ? WHERE id = ? AND done = 0 AND ${LIVE} RETURNING *`).bind(now, id).first<Deadline>();
+  if (!t) return { ok: false, next: null };
+  const due = t.repeat && t.due_at !== null ? nextDue(t.repeat, t.due_at, now) : null;
+  if (due === null) return { ok: true, next: null };
   const nextId = await addDeadline(db, t.title, now, due, { note: t.note, label: t.label, repeat: t.repeat });
   await db.prepare("UPDATE deadlines SET next_id = ? WHERE id = ?").bind(nextId, id).run();
   return { ok: true, next: { id: nextId, due } };
@@ -149,8 +149,10 @@ export async function getEvent(db: D1Database, id: number): Promise<EventRow | n
 
 export async function removeEvent(db: D1Database, id: number): Promise<boolean> {
   const ok = (await db.prepare("DELETE FROM events WHERE id = ?").bind(id).run()).meta.changes > 0;
-  await db.prepare("DELETE FROM event_exceptions WHERE event_id = ?").bind(id).run();
-  await db.prepare("DELETE FROM event_reminded WHERE event_id = ?").bind(id).run();
+  if (ok) await Promise.all([
+    db.prepare("DELETE FROM event_exceptions WHERE event_id = ?").bind(id).run(),
+    db.prepare("DELETE FROM event_reminded WHERE event_id = ?").bind(id).run(),
+  ]);
   return ok;
 }
 

@@ -45,7 +45,6 @@ export const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, 
 const pad = (n: number) => String(n).padStart(2, "0");
 const DAYS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
 export const weekday = (ms: number) => DAYS[new Date(ms + VN_OFFSET).getUTCDay()];
-const vnDay = (ms: number) => Math.floor((ms + VN_OFFSET) / DAY);
 
 function span(ms: number): string {
   const h = Math.floor(ms / HOUR);
@@ -67,7 +66,7 @@ function groupOf(d: Deadline, now: number): Group {
   if (d.doing) return "doing";
   if (d.due_at === null) return "none";
   if (d.due_at <= now) return "overdue";
-  if (vnDay(d.due_at) === vnDay(now)) return "today";
+  if (dayStart(d.due_at) === dayStart(now)) return "today";
   return d.due_at - now < 7 * DAY ? "week" : "later";
 }
 
